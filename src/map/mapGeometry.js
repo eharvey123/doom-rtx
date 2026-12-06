@@ -281,6 +281,67 @@ export function buildMapGeometry(map, atlases) {
     sectorCentroids[sId] = areaSum > 0
       ? { x: cx / areaSum, z: cy / areaSum, area: areaSum, minX, maxX, minZ: minY, maxZ: maxY }
       : { x: 0, z: 0, area: 0, minX: 0, maxX: 0, minZ: 0, maxZ: 0 };
+
+    // Procedurally extrude sleek 3D metallic fixture housings around static TLITE ceiling light panels!
+    const isLightFixture = (
+      sec.ceilTex.startsWith('TLITE6_') || sec.ceilTex === 'CEIL1_2' ||
+      sec.ceilTex === 'CEIL1_3' || sec.ceilTex === 'FLAT2'
+    );
+    if (
+      isLightFixture && !dynamicSectors.has(sId) &&
+      sec.ceilH - sec.floorH >= 64 && areaSum >= 400 && areaSum <= 18000 &&
+      outers.length === 1 && outers[0].holes.length === 0 && outers[0].ring.length <= 12
+    ) {
+      const bezelTexId = atlases.getWallId('SUPPORT2') >= 0 ? atlases.getWallId('SUPPORT2') : atlases.getWallId('METAL1');
+      const bezelH = 5.5;
+      const ring = outers[0].ring;
+      const yTop = sec.ceilH;
+      const yBot = sec.ceilH - bezelH;
+
+      // Inset the perimeter slightly (1.5 units) toward centroid so the metallic rim frames the glowing fixture cleanly
+      const cX = cx / areaSum;
+      const cZ = cy / areaSum;
+      const insetPts = ring.map((pt) => {
+        const wx = pt.x, wz = -pt.y;
+        const dx = cX - wx, dz = cZ - wz;
+        const d = Math.hypot(dx, dz) || 1;
+        const shift = Math.min(2.0, d * 0.12);
+        return [wx + (dx / d) * shift, wz + (dz / d) * shift];
+      });
+
+      for (let k = 0; k < insetPts.length; k++) {
+        const pA = insetPts[k];
+        const pB = insetPts[(k + 1) % insetPts.length];
+        const segLen = Math.hypot(pB[0] - pA[0], pB[1] - pA[1]);
+        if (segLen < 4.0) continue;
+        const tx = (pB[0] - pA[0]) / segLen;
+        const tz = (pB[1] - pA[1]) / segLen;
+        // Emit inward-facing & outward-facing thin metallic trim strips around the ceiling fixture
+        for (const [ax, az, bx, bz, nx, nz] of [
+          [pA[0], pA[1], pB[0], pB[1], -tz, tx],
+          [pB[0], pB[1], pA[0], pA[1], tz, -tx],
+        ]) {
+          const bl = [ax, yBot, az], br = [bx, yBot, bz], tr = [bx, yTop, bz], tl = [ax, yTop, az];
+          const u1 = segLen / 64;
+          const v1 = bezelH / 64;
+          const shared = {
+            normal: [nx, 0, nz],
+            tangent: [tx, 0, tz],
+            bitangent: [0, -1, 0],
+            texId: bezelTexId,
+            sectorId: sId,
+            otherSectorId: -1,
+            kind: 'fixture_trim',
+            flags: 0,
+            isSky: false,
+            alphaMasked: false,
+            inBvh: true,
+          };
+          triangles.push({ ...shared, p0: bl, p1: br, p2: tr, uv0: [0, v1], uv1: [u1, v1], uv2: [u1, 0] });
+          triangles.push({ ...shared, p0: bl, p1: tr, p2: tl, uv0: [0, v1], uv1: [u1, 0], uv2: [0, 0] });
+        }
+      }
+    }
   }
 
   // Helper to emit a wall quad (2 triangles) with Doom UV pegging & dynamic height rules

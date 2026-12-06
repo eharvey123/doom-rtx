@@ -5,18 +5,24 @@ import {
   GBUFFER_SPRITE_VERT,
   GBUFFER_SPRITE_FRAG,
 } from '../shaders/gbuffer.js';
+import { RESTIR_TEMPORAL_FRAG, RESTIR_SPATIAL_FRAG } from '../shaders/restir.js';
 import { RAYTRACE_FRAG } from '../shaders/raytrace.js';
-import { VOLUMETRIC_FRAG, VOLUMETRIC_BILATERAL_FRAG } from '../shaders/volumetric.js';
+import {
+  VOLUMETRIC_FRAG,
+  VOLUMETRIC_TEMPORAL_FRAG,
+  VOLUMETRIC_BILATERAL_FRAG,
+} from '../shaders/volumetric.js';
 import { TEMPORAL_FRAG, ATROUS_FRAG } from '../shaders/svgf.js';
 import {
   BLOOM_EXTRACT_FRAG,
   BLOOM_BLUR_FRAG,
   COMPOSITE_HDR_FRAG,
+  TAA_RESOLVE_FRAG,
+  AUTO_EXPOSURE_FRAG,
   TONEMAP_FRAG,
 } from '../shaders/post.js';
 import { MAX_ACTIVE_GPU_LIGHTS } from './lightExtractor.js';
 
-// Atmospheric lighting presets (Phobos Sunset, Harsh Noon, Blood Moon Hell, Midnight Outage)
 export const ATMOSPHERE_PRESETS = {
   phobos: {
     sunAzimuth: 12,
@@ -27,7 +33,7 @@ export const ATMOSPHERE_PRESETS = {
     skyHorizon: [0.80, 0.36, 0.17],
     skyIntensity: 1.10,
     ambientFloor: 1.0,
-    exposure: 1.08,
+    exposure: 1.05,
   },
   noon: {
     sunAzimuth: 14,
@@ -38,7 +44,7 @@ export const ATMOSPHERE_PRESETS = {
     skyHorizon: [0.70, 0.65, 0.56],
     skyIntensity: 1.35,
     ambientFloor: 1.15,
-    exposure: 0.98,
+    exposure: 0.96,
   },
   hell: {
     sunAzimuth: 8,
@@ -49,7 +55,7 @@ export const ATMOSPHERE_PRESETS = {
     skyHorizon: [0.82, 0.12, 0.06],
     skyIntensity: 0.90,
     ambientFloor: 0.65,
-    exposure: 1.15,
+    exposure: 1.12,
   },
   midnight: {
     sunAzimuth: 12,
@@ -60,7 +66,7 @@ export const ATMOSPHERE_PRESETS = {
     skyHorizon: [0.045, 0.06, 0.10],
     skyIntensity: 0.35,
     ambientFloor: 0.18,
-    exposure: 1.35,
+    exposure: 1.30,
   },
 };
 
@@ -71,6 +77,18 @@ export const QUALITY_PRESETS = {
   extreme: { quality: 3, renderScale: 1.00, atrousPasses: 3 },
 };
 
+function halton(index, base) {
+  let f = 1.0;
+  let r = 0.0;
+  let i = index;
+  while (i > 0) {
+    f /= base;
+    r += f * (i % base);
+    i = Math.floor(i / base);
+  }
+  return r;
+}
+
 function compileShader(gl, type, source, label) {
   const sh = gl.createShader(type);
   gl.shaderSource(sh, source);
@@ -78,9 +96,6 @@ function compileShader(gl, type, source, label) {
   if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
     const log = gl.getShaderInfoLog(sh);
     console.error(`[Shader Compile Error: ${label}]\n${log}`);
-    const lines = source.split('\n');
-    const numbered = lines.map((l, i) => `${i + 1}: ${l}`).join('\n');
-    console.debug(numbered);
     throw new Error(`Shader ${label} failed: ${log}`);
   }
   return sh;
@@ -153,7 +168,6 @@ function perspectiveMat4(fovYRad, aspect, near, far) {
 }
 
 function lookAtMat4(eye, forward, right, up) {
-  // Right-handed camera basis: X=right, Y=up, Z=-forward
   const m = new Float32Array(16);
   const zx = -forward[0], zy = -forward[1], zz = -forward[2];
   m[0] = right[0]; m[4] = right[1]; m[8] = right[2];
@@ -203,7 +217,6 @@ export class DoomRaytraceRenderer {
       throw new Error(`GPU supports only ${this.maxDrawBuffers} MRT attachments; 5 required.`);
     }
 
-    // Settings state
     this.settings = {
       quality: 1,
       atrousPasses: 3,
@@ -225,24 +238,35 @@ export class DoomRaytraceRenderer {
       volLocalHaze: 0.10,
       bloomIntensity: 0.55,
       emissiveMult: 1.40,
-      exposure: 1.08,
+      exposure: 1.05,
+      toneMapper: 0,      // 0 = AgX Cinematic, 1 = ACES Filmic
+      autoExposure: true,
       enableSvgf: true,
+      enableRestir: true,
+      enableSsGi: true,
+      enablePom: true,
+      enableTaa: true,
       flashlightOn: false,
       debugMode: 0,
       splitPos: 0.5,
       dynamicRes: false,
     };
 
-    // Compile all 7 shader programs
+    // Compile all shader programs
     this.progs = {
       gbufWorld: createProgram(gl, GBUFFER_WORLD_VERT, GBUFFER_WORLD_FRAG, 'gbufWorld'),
       gbufSprite: createProgram(gl, GBUFFER_SPRITE_VERT, GBUFFER_SPRITE_FRAG, 'gbufSprite'),
+      restirTemporal: createProgram(gl, FULLSCREEN_VERT, RESTIR_TEMPORAL_FRAG, 'restirTemporal'),
+      restirSpatial: createProgram(gl, FULLSCREEN_VERT, RESTIR_SPATIAL_FRAG, 'restirSpatial'),
       raytrace: createProgram(gl, FULLSCREEN_VERT, RAYTRACE_FRAG, 'raytrace'),
       volumetric: createProgram(gl, FULLSCREEN_VERT, VOLUMETRIC_FRAG, 'volumetric'),
+      volTemporal: createProgram(gl, FULLSCREEN_VERT, VOLUMETRIC_TEMPORAL_FRAG, 'volTemporal'),
       volBilateral: createProgram(gl, FULLSCREEN_VERT, VOLUMETRIC_BILATERAL_FRAG, 'volBilateral'),
       temporal: createProgram(gl, FULLSCREEN_VERT, TEMPORAL_FRAG, 'temporal'),
       atrous: createProgram(gl, FULLSCREEN_VERT, ATROUS_FRAG, 'atrous'),
       compositeHdr: createProgram(gl, FULLSCREEN_VERT, COMPOSITE_HDR_FRAG, 'compositeHdr'),
+      taaResolve: createProgram(gl, FULLSCREEN_VERT, TAA_RESOLVE_FRAG, 'taaResolve'),
+      autoExposure: createProgram(gl, FULLSCREEN_VERT, AUTO_EXPOSURE_FRAG, 'autoExposure'),
       bloomExtract: createProgram(gl, FULLSCREEN_VERT, BLOOM_EXTRACT_FRAG, 'bloomExtract'),
       bloomBlur: createProgram(gl, FULLSCREEN_VERT, BLOOM_BLUR_FRAG, 'bloomBlur'),
       tonemap: createProgram(gl, FULLSCREEN_VERT, TONEMAP_FRAG, 'tonemap'),
@@ -259,8 +283,9 @@ export class DoomRaytraceRenderer {
     this.frameIdx = 0;
     this.ping = 0;
     this.resetAccum = true;
-    this.prevViewProj = new Float32Array(16);
     this.currViewProj = new Float32Array(16);
+    this.currViewProjUnjittered = new Float32Array(16);
+    this.prevViewProjUnjittered = new Float32Array(16);
 
     this.renderW = 0;
     this.renderH = 0;
@@ -281,7 +306,6 @@ export class DoomRaytraceRenderer {
     this.spriteVao = gl.createVertexArray();
     gl.bindVertexArray(this.spriteVao);
 
-    // Static unit quad corners (2 triangles = 6 verts)
     const quadVerts = new Float32Array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1]);
     this.spriteQuadVbo = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.spriteQuadVbo);
@@ -289,7 +313,6 @@ export class DoomRaytraceRenderer {
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
-    // Per-instance buffer (12 floats: posSize[4], uvRect[4], extra[4])
     this.spriteInstVbo = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.spriteInstVbo);
     gl.bufferData(gl.ARRAY_BUFFER, this.spriteInstanceData.byteLength, gl.DYNAMIC_DRAW);
@@ -312,17 +335,13 @@ export class DoomRaytraceRenderer {
 
   _initDynamicDataTextures() {
     const gl = this.gl;
-    // Sector light table (512 x 1 RGBA32F — R channel = live sector light 0..1)
-    this.sectorLightData = new Float32Array(512 * 4);
-    this.sectorLightTex = createTex2D(gl, 512, 1, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST, this.sectorLightData);
-
-    // Active GPU Lights (128 x 1 RGBA32F -> 64 lights x 2 texels)
-    this.lightsData = new Float32Array(MAX_ACTIVE_GPU_LIGHTS * 2 * 4);
-    this.lightsTex = createTex2D(gl, MAX_ACTIVE_GPU_LIGHTS * 2, 1, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST, this.lightsData);
-
-    // Active Dynamic Entities for shadows & reflections (64 x 1 RGBA32F -> 32 entities x 2 texels)
-    this.entitiesData = new Float32Array(32 * 2 * 4);
-    this.entitiesTex = createTex2D(gl, 64, 1, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST, this.entitiesData);
+    // Unified 512x3 RGBA32F Scene State Texture (keeps RAYTRACE_FRAG strictly <= 15 samplers!)
+    // Row 0: Sector Lights (512) | Row 1: 64 Active Lights x 2 | Row 2: 32 Dynamic Entities x 3
+    this.sceneData = new Float32Array(512 * 3 * 4);
+    this.sectorLightData = this.sceneData.subarray(0, 512 * 4);
+    this.lightsData = this.sceneData.subarray(512 * 4, 512 * 4 + MAX_ACTIVE_GPU_LIGHTS * 2 * 4);
+    this.entitiesData = this.sceneData.subarray(512 * 8, 512 * 8 + 32 * 3 * 4);
+    this.sceneDataTex = createTex2D(gl, 512, 3, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST, this.sceneData);
   }
 
   uploadAtlases(worldAtlas, spriteAtlas) {
@@ -333,7 +352,6 @@ export class DoomRaytraceRenderer {
       }
     }
 
-    // Crisp NEAREST albedo preserves iconic Doom pixel art; LINEAR PBR & Emissive gives silky highlights!
     const albedoTex = createTex2D(
       gl, worldAtlas.atlasW, worldAtlas.atlasH,
       gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST, worldAtlas.albedoData
@@ -360,7 +378,6 @@ export class DoomRaytraceRenderer {
       gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR, spriteAtlas.emissiveData
     );
 
-    // Sky panorama texture (wraps horizontally!)
     const sky = worldAtlas.skyTex;
     const skyTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, skyTex);
@@ -394,7 +411,6 @@ export class DoomRaytraceRenderer {
   uploadMapScene(geom, bvh) {
     const gl = this.gl;
 
-    // 1. World Raster VAO/VBO
     if (this.worldVao) gl.deleteVertexArray(this.worldVao);
     if (this.worldVbo) gl.deleteBuffer(this.worldVbo);
 
@@ -405,17 +421,16 @@ export class DoomRaytraceRenderer {
     gl.bufferData(gl.ARRAY_BUFFER, geom.vertexData, gl.DYNAMIC_DRAW);
 
     const stride = geom.floatsPerVert * 4;
-    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0);   // pos
-    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, stride, 12);  // norm
-    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, stride, 24);  // tan
-    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 2, gl.FLOAT, false, stride, 36);  // uv
-    gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 1, gl.FLOAT, false, stride, 44);  // texId
-    gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 1, gl.FLOAT, false, stride, 48);  // sectorId
-    gl.enableVertexAttribArray(6); gl.vertexAttribPointer(6, 1, gl.FLOAT, false, stride, 52);  // flags
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, stride, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, stride, 24);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 2, gl.FLOAT, false, stride, 36);
+    gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 1, gl.FLOAT, false, stride, 44);
+    gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 1, gl.FLOAT, false, stride, 48);
+    gl.enableVertexAttribArray(6); gl.vertexAttribPointer(6, 1, gl.FLOAT, false, stride, 52);
     gl.bindVertexArray(null);
     this.worldVertCount = geom.triangles.length * 3;
 
-    // 2. BVH2 GPU Textures
     if (this.bvhTextures) {
       gl.deleteTexture(this.bvhTextures.nodesTex);
       gl.deleteTexture(this.bvhTextures.trisTex);
@@ -432,7 +447,6 @@ export class DoomRaytraceRenderer {
     this.resetAccum = true;
   }
 
-  // Fast GPU update whenever a door opens, lift moves, or switch flips!
   syncDynamicGeometry(geom, bvh) {
     const gl = this.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.worldVbo);
@@ -446,27 +460,29 @@ export class DoomRaytraceRenderer {
   }
 
   updateSectorLights(sectors) {
-    const gl = this.gl;
     const len = Math.min(sectors.length, 512);
     for (let i = 0; i < len; i++) {
       this.sectorLightData[i * 4] = Math.max(0.0, Math.min(1.0, sectors[i].lightLevel / 255.0));
     }
-    gl.bindTexture(gl.TEXTURE_2D, this.sectorLightTex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 512, 1, gl.RGBA, gl.FLOAT, this.sectorLightData);
+    this._sceneDataDirty = true;
   }
 
   uploadLights(lightCount) {
-    const gl = this.gl;
     this.lightCount = lightCount;
-    gl.bindTexture(gl.TEXTURE_2D, this.lightsTex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, MAX_ACTIVE_GPU_LIGHTS * 2, 1, gl.RGBA, gl.FLOAT, this.lightsData);
+    this._sceneDataDirty = true;
   }
 
   uploadDynamicEntities(entityCount) {
-    const gl = this.gl;
     this.entityCount = Math.min(entityCount, 32);
-    gl.bindTexture(gl.TEXTURE_2D, this.entitiesTex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 64, 1, gl.RGBA, gl.FLOAT, this.entitiesData);
+    this._sceneDataDirty = true;
+  }
+
+  _flushSceneData() {
+    if (!this._sceneDataDirty) return;
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, this.sceneDataTex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 512, 3, gl.RGBA, gl.FLOAT, this.sceneData);
+    this._sceneDataDirty = false;
   }
 
   resize(displayW, displayH) {
@@ -478,7 +494,6 @@ export class DoomRaytraceRenderer {
       this.canvas.height = canvasH;
     }
 
-    // Clamp internal raytrace resolution neatly for crispness + high FPS
     const rw = Math.max(320, Math.min(1920, Math.floor(canvasW * this.settings.renderScale)));
     const rh = Math.max(180, Math.min(1200, Math.floor(canvasH * this.settings.renderScale)));
     if (rw === this.renderW && rh === this.renderH && this.fboResources) return;
@@ -509,13 +524,12 @@ export class DoomRaytraceRenderer {
       return f;
     };
 
-    // Depth renderbuffer for G-Buffer
     const depthRB = gl.createRenderbuffer();
     gl.bindRenderbuffer(gl.RENDERBUFFER, depthRB);
     gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
     rbs.push(depthRB);
 
-    // Ping-Pong G-Buffer (keep prev PosDepth + NormRough for exact Temporal Reprojection!)
+    // Pass 1: Ping-Pong G-Buffer
     const gPosDepth = [
       mkTex(w, h, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST),
       mkTex(w, h, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST),
@@ -533,21 +547,40 @@ export class DoomRaytraceRenderer {
       mkFbo([gPosDepth[1], gNormRough[1], gAlbedoMetal, gEmissiveLight, gMotionGeo], depthRB),
     ];
 
-    // Pass 2: Raw Raytrace Outputs
-    const rtDiff = mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
-    const rtSpec = mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
-    const rtFbo = mkFbo([rtDiff, rtSpec]);
+    // Pass 2a/2b: ReSTIR DI Reservoirs (RGBA32F, NEAREST)
+    const restirTemp = mkTex(w, h, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST);
+    const restirTempFbo = mkFbo([restirTemp]);
+    const restirHist = [
+      mkTex(w, h, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST),
+      mkTex(w, h, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST),
+    ];
+    const restirHistFbo = [mkFbo([restirHist[0]]), mkFbo([restirHist[1]])];
 
-    // Pass 2b: Half-Res Raytraced Volumetrics + Smooth Blur Ping-Pong
+    // Pass 2c: Split Direct / Indirect GI / Specular Raytrace Outputs
+    const rtDirect = mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
+    const rtIndirect = mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
+    const rtSpec = mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
+    const rtFbo = mkFbo([rtDirect, rtIndirect, rtSpec]);
+
+    // Pass 2d: Half-Res Volumetrics (Raw -> Temporal Ping-Pong -> Bilateral)
     const vw = Math.max(160, w >> 1);
     const vh = Math.max(90, h >> 1);
-    const volTexA = mkTex(vw, vh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
-    const volTexB = mkTex(vw, vh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
-    const volFboA = mkFbo([volTexA]);
-    const volFboB = mkFbo([volTexB]);
+    const volRaw = mkTex(vw, vh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
+    const volRawFbo = mkFbo([volRaw]);
+    const volHist = [
+      mkTex(vw, vh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR),
+      mkTex(vw, vh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR),
+    ];
+    const volHistFbo = [mkFbo([volHist[0]]), mkFbo([volHist[1]])];
+    const volFinal = mkTex(vw, vh, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
+    const volFinalFbo = mkFbo([volFinal]);
 
-    // Pass 3: Ping-Pong Temporal Accumulation (Diff, Spec, Moments)
-    const accDiff = [
+    // Pass 3: Split Temporal Accumulation (Direct, Indirect, Spec, Moments)
+    const accDirect = [
+      mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR),
+      mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR),
+    ];
+    const accIndirect = [
       mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR),
       mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR),
     ];
@@ -560,12 +593,16 @@ export class DoomRaytraceRenderer {
       mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR),
     ];
     const temporalFbo = [
-      mkFbo([accDiff[0], accSpec[0], accMoments[0]]),
-      mkFbo([accDiff[1], accSpec[1], accMoments[1]]),
+      mkFbo([accDirect[0], accIndirect[0], accSpec[0], accMoments[0]]),
+      mkFbo([accDirect[1], accIndirect[1], accSpec[1], accMoments[1]]),
     ];
 
-    // Pass 4: À-Trous Wavelet Denoiser Ping-Pong
-    const denDiff = [
+    // Pass 4: Split À-Trous Wavelet Denoiser Ping-Pong
+    const denDirect = [
+      mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR),
+      mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR),
+    ];
+    const denIndirect = [
       mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR),
       mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR),
     ];
@@ -574,14 +611,27 @@ export class DoomRaytraceRenderer {
       mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR),
     ];
     const atrousFbo = [
-      mkFbo([denDiff[0], denSpec[0]]),
-      mkFbo([denDiff[1], denSpec[1]]),
+      mkFbo([denDirect[0], denIndirect[0], denSpec[0]]),
+      mkFbo([denDirect[1], denIndirect[1], denSpec[1]]),
     ];
 
-    // Pass 5: HDR Composite + 3-level Bloom Pyramid
-    const hdrTex = mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
-    const hdrFbo = mkFbo([hdrTex]);
+    // Pass 5a & 5b: Raw HDR Composite + Ping-Pong TAA HDR (also feeds SSGI infinite bounce!)
+    const hdrRaw = mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR);
+    const hdrRawFbo = mkFbo([hdrRaw]);
+    const taaHdr = [
+      mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR),
+      mkTex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.LINEAR),
+    ];
+    const taaHdrFbo = [mkFbo([taaHdr[0]]), mkFbo([taaHdr[1]])];
 
+    // Pass 5c: 1x1 Smooth Eye-Adaptation Auto-Exposure Ping-Pong
+    const expTex = [
+      mkTex(1, 1, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.NEAREST),
+      mkTex(1, 1, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.NEAREST),
+    ];
+    const expFbo = [mkFbo([expTex[0]]), mkFbo([expTex[1]])];
+
+    // 3-Level HDR Bloom Pyramid
     const bw1 = Math.max(80, w >> 1), bh1 = Math.max(45, h >> 1);
     const bw2 = Math.max(40, w >> 2), bh2 = Math.max(24, h >> 2);
     const bw3 = Math.max(20, w >> 3), bh3 = Math.max(12, h >> 3);
@@ -599,11 +649,13 @@ export class DoomRaytraceRenderer {
     this.fboResources = {
       fbos, texs, rbs,
       gPosDepth, gNormRough, gAlbedoMetal, gEmissiveLight, gMotionGeo, gbufFbo,
-      rtDiff, rtSpec, rtFbo,
-      vw, vh, volTexA, volTexB, volFboA, volFboB,
-      accDiff, accSpec, accMoments, temporalFbo,
-      denDiff, denSpec, atrousFbo,
-      hdrTex, hdrFbo,
+      restirTemp, restirTempFbo, restirHist, restirHistFbo,
+      rtDirect, rtIndirect, rtSpec, rtFbo,
+      vw, vh, volRaw, volRawFbo, volHist, volHistFbo, volFinal, volFinalFbo,
+      accDirect, accIndirect, accSpec, accMoments, temporalFbo,
+      denDirect, denIndirect, denSpec, atrousFbo,
+      hdrRaw, hdrRawFbo, taaHdr, taaHdrFbo,
+      expTex, expFbo,
       bw1, bh1, bw2, bh2, bw3, bh3,
       bloom1, bloom2, bloom3, bloomOut,
       bloomFbo1, bloomFbo2, bloomFbo3, bloomFboOut,
@@ -626,7 +678,7 @@ export class DoomRaytraceRenderer {
     return [ce * Math.cos(az), Math.sin(el), ce * Math.sin(az)];
   }
 
-  render(camera, spriteCount, timeSec, screenTint) {
+  render(camera, spriteCount, timeSec, dt, screenTint) {
     if (!this.fboResources || !this.atlasTextures || !this.bvhTextures) return;
 
     const gl = this.gl;
@@ -643,18 +695,28 @@ export class DoomRaytraceRenderer {
     const fovYRad = (camera.fovDeg * Math.PI) / 180;
     const tanHalfFov = Math.tan(fovYRad * 0.5);
 
-    const proj = perspectiveMat4(fovYRad, aspect, 4.0, 9000.0);
+    const projUnjit = perspectiveMat4(fovYRad, aspect, 4.0, 9000.0);
+    const projJit = new Float32Array(projUnjit);
+    if (S.enableTaa && S.debugMode === 0) {
+      const hIdx = (this.frameIdx & 15) + 1;
+      projJit[8] = ((halton(hIdx, 2) - 0.5) * 2.0) / w;
+      projJit[9] = ((halton(hIdx, 3) - 0.5) * 2.0) / h;
+    }
+
     const view = lookAtMat4(camera.pos, camera.forward, camera.right, camera.up);
-    mulMat4(proj, view, this.currViewProj);
+    mulMat4(projJit, view, this.currViewProj);
+    mulMat4(projUnjit, view, this.currViewProjUnjittered);
     if (this.resetAccum) {
-      this.prevViewProj.set(this.currViewProj);
+      this.prevViewProjUnjittered.set(this.currViewProjUnjittered);
     }
 
     const animFrame = Math.floor(timeSec * 3.5) % 3;
     const sunDir = this._getSunDir();
+    const sunCosHalf = Math.cos((Math.max(0.05, S.sunRadiusDeg) * Math.PI) / 180);
+    this._flushSceneData();
 
     // =========================================================================
-    // PASS 1: HARDWARE RASTERIZED MRT G-BUFFER (WORLD + DYNAMIC SPRITES)
+    // PASS 1: HARDWARE RASTERIZED MRT G-BUFFER (POM + UNJITTERED MOTION)
     // =========================================================================
     gl.bindFramebuffer(gl.FRAMEBUFFER, R.gbufFbo[curr]);
     gl.viewport(0, 0, w, h);
@@ -671,15 +733,17 @@ export class DoomRaytraceRenderer {
     gl.clearBufferfv(gl.COLOR, 4, [0, 0, 0, 0]);
     gl.clearBufferfi(gl.DEPTH_STENCIL, 0, 1.0, 0);
 
-    // 1a. Draw World Geometry
     {
       const { prog, uniforms: u } = this.progs.gbufWorld;
       gl.useProgram(prog);
       gl.uniformMatrix4fv(u.uViewProj, false, this.currViewProj);
-      gl.uniformMatrix4fv(u.uPrevViewProj, false, this.prevViewProj);
+      gl.uniformMatrix4fv(u.uViewProjUnjittered, false, this.currViewProjUnjittered);
+      gl.uniformMatrix4fv(u.uPrevViewProjUnjittered, false, this.prevViewProjUnjittered);
       gl.uniform3fv(u.uCamPos, camera.pos);
+      gl.uniform3fv(u.uSunDir, sunDir);
       gl.uniform1f(u.uTime, timeSec);
       gl.uniform1i(u.uAnimFrame, animFrame);
+      gl.uniform1i(u.uEnablePom, S.enablePom ? 1 : 0);
       gl.uniform3iv(u.uNukageIds, this.animGroups.nukage);
       gl.uniform3iv(u.uSladripIds, this.animGroups.sladrip);
 
@@ -687,13 +751,12 @@ export class DoomRaytraceRenderer {
       this._bindTex(1, A.pbrTex, u.uAtlasPbr);
       this._bindTex(2, A.emissiveTex, u.uAtlasEmissive);
       this._bindTex(3, A.metaTex, u.uTexMeta);
-      this._bindTex(4, this.sectorLightTex, u.uSectorLightTex);
+      this._bindTex(4, this.sceneDataTex, u.uSceneDataTex);
 
       gl.bindVertexArray(this.worldVao);
       gl.drawArrays(gl.TRIANGLES, 0, this.worldVertCount);
     }
 
-    // 1b. Draw Dynamic Camera-Facing Sprites (Enemies, Barrels, Lamps, Pickups, Projectiles)
     if (spriteCount > 0) {
       const count = Math.min(spriteCount, this.maxSprites);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.spriteInstVbo);
@@ -703,7 +766,8 @@ export class DoomRaytraceRenderer {
       gl.useProgram(prog);
       gl.disable(gl.CULL_FACE);
       gl.uniformMatrix4fv(u.uViewProj, false, this.currViewProj);
-      gl.uniformMatrix4fv(u.uPrevViewProj, false, this.prevViewProj);
+      gl.uniformMatrix4fv(u.uViewProjUnjittered, false, this.currViewProjUnjittered);
+      gl.uniformMatrix4fv(u.uPrevViewProjUnjittered, false, this.prevViewProjUnjittered);
       gl.uniform3fv(u.uCamRight, camera.right);
       gl.uniform3fv(u.uCamPos, camera.pos);
       gl.uniform1f(u.uTime, timeSec);
@@ -720,7 +784,56 @@ export class DoomRaytraceRenderer {
     gl.bindVertexArray(this.emptyVao);
 
     // =========================================================================
-    // PASS 2: FULL WEBGL2 BVH RAY TRACING PASS (SHADOWS + RIS + GI + GGX REFL)
+    // PASS 2a & 2b: ReSTIR DI SPATIOTEMPORAL RESERVOIR RESAMPLING
+    // =========================================================================
+    {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, R.restirTempFbo);
+      gl.viewport(0, 0, w, h);
+      const { prog, uniforms: u } = this.progs.restirTemporal;
+      gl.useProgram(prog);
+
+      this._bindTex(0, R.gPosDepth[curr], u.uGPosDepth);
+      this._bindTex(1, R.gNormRough[curr], u.uGNormRough);
+      this._bindTex(2, R.gMotionGeo, u.uGMotionGeo);
+      this._bindTex(3, R.gPosDepth[prev], u.uPrevGPosDepth);
+      this._bindTex(4, R.gNormRough[prev], u.uPrevGNormRough);
+      this._bindTex(5, R.restirHist[prev], u.uPrevReservoir);
+      this._bindTex(6, B.nodesTex, u.uBvhNodes);
+      this._bindTex(7, B.trisTex, u.uBvhTris);
+      this._bindTex(8, A.albedoTex, u.uAtlasAlbedo);
+      this._bindTex(9, A.metaTex, u.uTexMeta);
+      this._bindTex(10, this.sceneDataTex, u.uSceneDataTex);
+
+      gl.uniform1i(u.uLightCount, this.lightCount);
+      gl.uniform1i(u.uFrameIdx, this.frameIdx);
+      gl.uniform1i(u.uResetAccum, this.resetAccum ? 1 : 0);
+      gl.uniform1i(u.uEnableRestir, S.enableRestir ? 1 : 0);
+      gl.uniform1i(u.uAnimFrame, animFrame);
+      gl.uniform3iv(u.uNukageIds, this.animGroups.nukage);
+      gl.uniform3iv(u.uSladripIds, this.animGroups.sladrip);
+
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, R.restirHistFbo[curr]);
+      gl.viewport(0, 0, w, h);
+      const { prog, uniforms: u } = this.progs.restirSpatial;
+      gl.useProgram(prog);
+
+      this._bindTex(0, R.gPosDepth[curr], u.uGPosDepth);
+      this._bindTex(1, R.gNormRough[curr], u.uGNormRough);
+      this._bindTex(2, R.restirTemp, u.uInReservoir);
+      this._bindTex(3, this.sceneDataTex, u.uSceneDataTex);
+      gl.uniform1i(u.uLightCount, this.lightCount);
+      gl.uniform1i(u.uFrameIdx, this.frameIdx);
+      gl.uniform1i(u.uEnableRestir, S.enableRestir ? 1 : 0);
+
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    // =========================================================================
+    // PASS 2c: FULL BVH PATH TRACER (SPLIT DIRECT / SSGI INDIRECT / TEXTURED SPRITE REFL)
     // =========================================================================
     {
       gl.bindFramebuffer(gl.FRAMEBUFFER, R.rtFbo);
@@ -728,22 +841,25 @@ export class DoomRaytraceRenderer {
       const { prog, uniforms: u } = this.progs.raytrace;
       gl.useProgram(prog);
 
+      // Strictly 15 active texture units (0..14) — guaranteed on EVERY WebGL2 GPU (min spec = 16)!
       this._bindTex(0, R.gPosDepth[curr], u.uGPosDepth);
       this._bindTex(1, R.gNormRough[curr], u.uGNormRough);
       this._bindTex(2, R.gAlbedoMetal, u.uGAlbedoMetal);
-      this._bindTex(3, R.gEmissiveLight, u.uGEmissiveLight);
-      this._bindTex(4, R.gMotionGeo, u.uGMotionGeo);
-      this._bindTex(5, B.nodesTex, u.uBvhNodes);
-      this._bindTex(6, B.trisTex, u.uBvhTris);
-      this._bindTex(7, A.albedoTex, u.uAtlasAlbedo);
-      this._bindTex(8, A.pbrTex, u.uAtlasPbr);
-      this._bindTex(9, A.emissiveTex, u.uAtlasEmissive);
-      this._bindTex(10, A.metaTex, u.uTexMeta);
-      this._bindTex(11, this.sectorLightTex, u.uSectorLightTex);
-      this._bindTex(12, A.skyTex, u.uSkyTex);
-      this._bindTex(13, this.lightsTex, u.uLightsTex);
-      this._bindTex(14, this.entitiesTex, u.uEntitiesTex);
+      this._bindTex(3, R.gMotionGeo, u.uGMotionGeo);
+      this._bindTex(4, R.restirHist[curr], u.uRestirReservoir);
+      this._bindTex(5, R.taaHdr[prev], u.uPrevHdrTex);
+      this._bindTex(6, R.gPosDepth[prev], u.uPrevGPosDepth);
+      this._bindTex(7, B.nodesTex, u.uBvhNodes);
+      this._bindTex(8, B.trisTex, u.uBvhTris);
+      this._bindTex(9, A.albedoTex, u.uAtlasAlbedo);
+      this._bindTex(10, A.emissiveTex, u.uAtlasEmissive);
+      this._bindTex(11, A.metaTex, u.uTexMeta);
+      this._bindTex(12, this.sceneDataTex, u.uSceneDataTex);
+      this._bindTex(13, A.skyTex, u.uSkyTex);
+      this._bindTex(14, A.spriteAlbedoTex, u.uSpriteAlbedo);
 
+      gl.uniformMatrix4fv(u.uPrevViewProjUnjittered, false, this.prevViewProjUnjittered);
+      gl.uniform1i(u.uEnableSsGi, (!this.resetAccum && S.enableSsGi) ? 1 : 0);
       gl.uniform3fv(u.uCamPos, camera.pos);
       gl.uniform3fv(u.uCamForward, camera.forward);
       gl.uniform3fv(u.uCamRight, camera.right);
@@ -764,7 +880,7 @@ export class DoomRaytraceRenderer {
       gl.uniform3fv(u.uSkyZenith, S.skyZenith);
       gl.uniform3fv(u.uSkyHorizon, S.skyHorizon);
       gl.uniform1f(u.uSunIntensity, S.sunIntensity);
-      gl.uniform1f(u.uSunCosHalfAngle, Math.cos((Math.max(0.05, S.sunRadiusDeg) * Math.PI) / 180));
+      gl.uniform1f(u.uSunCosHalfAngle, sunCosHalf);
       gl.uniform1f(u.uSkyIntensity, S.skyIntensity);
       gl.uniform1f(u.uEmissiveMult, S.emissiveMult);
       gl.uniform1f(u.uGiIntensity, S.giIntensity);
@@ -777,10 +893,10 @@ export class DoomRaytraceRenderer {
     }
 
     // =========================================================================
-    // PASS 2b: HALF-RES RAYTRACED VOLUMETRIC GOD RAYS & HAZE + BLUR
+    // PASS 2d: HALF-RES VOLUMETRIC GOD RAYS -> TEMPORAL REPROJECTION -> BILATERAL
     // =========================================================================
-    if (S.volIntensity > 0.01 || S.debugMode === 4) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, R.volFboA);
+    if (S.volIntensity > 0.005 || S.debugMode === 4) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, R.volRawFbo);
       gl.viewport(0, 0, R.vw, R.vh);
       const { prog, uniforms: u } = this.progs.volumetric;
       gl.useProgram(prog);
@@ -790,9 +906,7 @@ export class DoomRaytraceRenderer {
       this._bindTex(2, B.trisTex, u.uBvhTris);
       this._bindTex(3, A.albedoTex, u.uAtlasAlbedo);
       this._bindTex(4, A.metaTex, u.uTexMeta);
-      this._bindTex(5, this.lightsTex, u.uLightsTex);
-      this._bindTex(6, A.skyTex, u.uSkyTex);
-      this._bindTex(7, this.sectorLightTex, u.uSectorLightTex);
+      this._bindTex(5, this.sceneDataTex, u.uSceneDataTex);
 
       gl.uniform3fv(u.uCamPos, camera.pos);
       gl.uniform3fv(u.uCamForward, camera.forward);
@@ -817,17 +931,27 @@ export class DoomRaytraceRenderer {
 
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      // Depth-aware bilateral filter stops volumetric shafts sharply at walls, pillars & window frames
-      gl.bindFramebuffer(gl.FRAMEBUFFER, R.volFboB);
+      // Temporal reprojection of half-res volumetrics
+      gl.bindFramebuffer(gl.FRAMEBUFFER, R.volHistFbo[curr]);
+      const vt = this.progs.volTemporal;
+      gl.useProgram(vt.prog);
+      this._bindTex(0, R.volRaw, vt.uniforms.uCurrVol);
+      this._bindTex(1, R.volHist[prev], vt.uniforms.uPrevVol);
+      this._bindTex(2, R.gMotionGeo, vt.uniforms.uGMotionGeo);
+      gl.uniform1i(vt.uniforms.uResetAccum, this.resetAccum ? 1 : 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      // Depth-aware bilateral spatial pass
+      gl.bindFramebuffer(gl.FRAMEBUFFER, R.volFinalFbo);
       const vb = this.progs.volBilateral;
       gl.useProgram(vb.prog);
-      this._bindTex(0, R.volTexA, vb.uniforms.uVolTex);
+      this._bindTex(0, R.volHist[curr], vb.uniforms.uVolTex);
       gl.uniform2f(vb.uniforms.uTexelSize, 1.0 / R.vw, 1.0 / R.vh);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
     // =========================================================================
-    // PASS 3: SVGF TEMPORAL REPROJECTION & VARIANCE ACCUMULATION
+    // PASS 3: SPLIT SVGF TEMPORAL ACCUMULATION (DIRECT, INDIRECT GI, SPECULAR)
     // =========================================================================
     {
       gl.bindFramebuffer(gl.FRAMEBUFFER, R.temporalFbo[curr]);
@@ -835,16 +959,18 @@ export class DoomRaytraceRenderer {
       const { prog, uniforms: u } = this.progs.temporal;
       gl.useProgram(prog);
 
-      this._bindTex(0, R.rtDiff, u.uCurrDiffuse);
-      this._bindTex(1, R.rtSpec, u.uCurrSpecular);
-      this._bindTex(2, R.accDiff[prev], u.uPrevDiffuse);
-      this._bindTex(3, R.accSpec[prev], u.uPrevSpecular);
-      this._bindTex(4, R.accMoments[prev], u.uPrevMoments);
-      this._bindTex(5, R.gPosDepth[curr], u.uGPosDepth);
-      this._bindTex(6, R.gNormRough[curr], u.uGNormRough);
-      this._bindTex(7, R.gMotionGeo, u.uGMotionGeo);
-      this._bindTex(8, R.gPosDepth[prev], u.uPrevGPosDepth);
-      this._bindTex(9, R.gNormRough[prev], u.uPrevGNormRough);
+      this._bindTex(0, R.rtDirect, u.uCurrDirect);
+      this._bindTex(1, R.rtIndirect, u.uCurrIndirect);
+      this._bindTex(2, R.rtSpec, u.uCurrSpecular);
+      this._bindTex(3, R.accDirect[prev], u.uPrevDirect);
+      this._bindTex(4, R.accIndirect[prev], u.uPrevIndirect);
+      this._bindTex(5, R.accSpec[prev], u.uPrevSpecular);
+      this._bindTex(6, R.accMoments[prev], u.uPrevMoments);
+      this._bindTex(7, R.gPosDepth[curr], u.uGPosDepth);
+      this._bindTex(8, R.gNormRough[curr], u.uGNormRough);
+      this._bindTex(9, R.gMotionGeo, u.uGMotionGeo);
+      this._bindTex(10, R.gPosDepth[prev], u.uPrevGPosDepth);
+      this._bindTex(11, R.gNormRough[prev], u.uPrevGNormRough);
 
       gl.uniform2f(u.uTexelSize, 1.0 / w, 1.0 / h);
       gl.uniform1i(u.uResetAccum, this.resetAccum ? 1 : 0);
@@ -854,37 +980,40 @@ export class DoomRaytraceRenderer {
     }
 
     // =========================================================================
-    // PASS 4: MULTI-PASS EDGE-STOPPING À-TROUS WAVELET DENOISER
+    // PASS 4: DUAL-STRENGTH À-TROUS WAVELET DENOISER (SHARP DIRECT + SMOOTH GI)
     // =========================================================================
-    let finalDiffTex = R.accDiff[curr];
+    let finalDirTex = R.accDirect[curr];
+    let finalIndTex = R.accIndirect[curr];
     let finalSpecTex = R.accSpec[curr];
 
     if (S.enableSvgf && S.atrousPasses > 0) {
       const { prog, uniforms: u } = this.progs.atrous;
       gl.useProgram(prog);
       gl.viewport(0, 0, w, h);
-      this._bindTex(2, R.accMoments[curr], u.uMoments);
-      this._bindTex(3, R.gPosDepth[curr], u.uGPosDepth);
-      this._bindTex(4, R.gNormRough[curr], u.uGNormRough);
+      this._bindTex(3, R.accMoments[curr], u.uMoments);
+      this._bindTex(4, R.gPosDepth[curr], u.uGPosDepth);
+      this._bindTex(5, R.gNormRough[curr], u.uGNormRough);
 
       const steps = [1, 2, 4];
       for (let p = 0; p < S.atrousPasses; p++) {
         const dstSlot = p & 1;
         gl.bindFramebuffer(gl.FRAMEBUFFER, R.atrousFbo[dstSlot]);
-        this._bindTex(0, finalDiffTex, u.uInDiffuse);
-        this._bindTex(1, finalSpecTex, u.uInSpecular);
+        this._bindTex(0, finalDirTex, u.uInDirect);
+        this._bindTex(1, finalIndTex, u.uInIndirect);
+        this._bindTex(2, finalSpecTex, u.uInSpecular);
         gl.uniform1i(u.uStepSize, steps[p]);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
-        finalDiffTex = R.denDiff[dstSlot];
+        finalDirTex = R.denDirect[dstSlot];
+        finalIndTex = R.denIndirect[dstSlot];
         finalSpecTex = R.denSpec[dstSlot];
       }
     }
 
     // =========================================================================
-    // PASS 5: PBR HDR COMPOSITE + MULTI-MIP HDR BLOOM
+    // PASS 5a: PBR HDR COMPOSITE + 4-TAP NEAREST-DEPTH BILATERAL VOL UPSAMPLE
     // =========================================================================
     {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, R.hdrFbo);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, R.hdrRawFbo);
       gl.viewport(0, 0, w, h);
       const { prog, uniforms: u } = this.progs.compositeHdr;
       gl.useProgram(prog);
@@ -893,10 +1022,12 @@ export class DoomRaytraceRenderer {
       this._bindTex(1, R.gNormRough[curr], u.uGNormRough);
       this._bindTex(2, R.gAlbedoMetal, u.uGAlbedoMetal);
       this._bindTex(3, R.gEmissiveLight, u.uGEmissiveLight);
-      this._bindTex(4, finalDiffTex, u.uDenoisedDiff);
-      this._bindTex(5, finalSpecTex, u.uDenoisedSpec);
-      this._bindTex(6, R.volTexB, u.uVolumetricTex);
+      this._bindTex(4, finalDirTex, u.uDenoisedDirect);
+      this._bindTex(5, finalIndTex, u.uDenoisedIndirect);
+      this._bindTex(6, finalSpecTex, u.uDenoisedSpec);
+      this._bindTex(7, R.volFinal, u.uVolumetricTex);
 
+      gl.uniform2f(u.uVolTexelSize, 1.0 / R.vw, 1.0 / R.vh);
       gl.uniform3fv(u.uCamPos, camera.pos);
       gl.uniform1f(u.uSpecIntensity, S.specIntensity);
       gl.uniform1f(u.uVolIntensity, S.volIntensity);
@@ -907,21 +1038,52 @@ export class DoomRaytraceRenderer {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
-    // HDR Bloom pyramid (Extract -> Down2 -> Down3 -> Up2 -> Up1)
+    // =========================================================================
+    // PASS 5b: HALTON SUB-PIXEL YCoCg TAA RESOLVE (also feeds next frame SSGI!)
+    // =========================================================================
+    {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, R.taaHdrFbo[curr]);
+      gl.viewport(0, 0, w, h);
+      const { prog, uniforms: u } = this.progs.taaResolve;
+      gl.useProgram(prog);
+
+      this._bindTex(0, R.hdrRaw, u.uCurrHdr);
+      this._bindTex(1, R.taaHdr[prev], u.uPrevTaaHdr);
+      this._bindTex(2, R.gMotionGeo, u.uGMotionGeo);
+      this._bindTex(3, R.gPosDepth[curr], u.uGPosDepth);
+      gl.uniform1i(u.uEnableTaa, (S.enableTaa && S.debugMode === 0) ? 1 : 0);
+      gl.uniform1i(u.uResetAccum, this.resetAccum ? 1 : 0);
+
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    // =========================================================================
+    // PASS 5c: SMOOTH 1x1 EYE-ADAPTATION AUTO-EXPOSURE + HDR BLOOM PYRAMID
+    // =========================================================================
+    if (S.autoExposure) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, R.expFbo[curr]);
+      gl.viewport(0, 0, 1, 1);
+      const ae = this.progs.autoExposure;
+      gl.useProgram(ae.prog);
+      this._bindTex(0, R.taaHdr[curr], ae.uniforms.uHdrTex);
+      this._bindTex(1, R.expTex[prev], ae.uniforms.uPrevExposure);
+      gl.uniform1f(ae.uniforms.uDt, Math.min(dt, 0.1));
+      gl.uniform1i(ae.uniforms.uResetAccum, this.resetAccum ? 1 : 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
     if (S.bloomIntensity > 0.01) {
-      // Extract
       gl.bindFramebuffer(gl.FRAMEBUFFER, R.bloomFbo1);
       gl.viewport(0, 0, R.bw1, R.bh1);
       const ex = this.progs.bloomExtract;
       gl.useProgram(ex.prog);
-      this._bindTex(0, R.hdrTex, ex.uniforms.uHdrTex);
+      this._bindTex(0, R.taaHdr[curr], ex.uniforms.uHdrTex);
       gl.uniform1f(ex.uniforms.uThreshold, 0.92);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       const bl = this.progs.bloomBlur;
       gl.useProgram(bl.prog);
 
-      // Down 2
       gl.bindFramebuffer(gl.FRAMEBUFFER, R.bloomFbo2);
       gl.viewport(0, 0, R.bw2, R.bh2);
       this._bindTex(0, R.bloom1, bl.uniforms.uTex);
@@ -929,7 +1091,6 @@ export class DoomRaytraceRenderer {
       gl.uniform1f(bl.uniforms.uSpread, 1.4);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      // Down 3
       gl.bindFramebuffer(gl.FRAMEBUFFER, R.bloomFbo3);
       gl.viewport(0, 0, R.bw3, R.bh3);
       this._bindTex(0, R.bloom2, bl.uniforms.uTex);
@@ -937,7 +1098,6 @@ export class DoomRaytraceRenderer {
       gl.uniform1f(bl.uniforms.uSpread, 1.8);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      // Up 2 -> BloomOut (additive blend onto Bloom1)
       gl.bindFramebuffer(gl.FRAMEBUFFER, R.bloomFboOut);
       gl.viewport(0, 0, R.bw1, R.bh1);
       this._bindTex(0, R.bloom3, bl.uniforms.uTex);
@@ -951,7 +1111,7 @@ export class DoomRaytraceRenderer {
       gl.uniform2f(bl.uniforms.uTexelSize, 1.0 / R.bw2, 1.0 / R.bh2);
       gl.uniform1f(bl.uniforms.uSpread, 1.2);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      // Add crisp tight halo from bloom1 for small glowing switches, CRT monitors & lamps
+
       this._bindTex(0, R.bloom1, bl.uniforms.uTex);
       gl.uniform2f(bl.uniforms.uTexelSize, 1.0 / R.bw1, 1.0 / R.bh1);
       gl.uniform1f(bl.uniforms.uSpread, 0.85);
@@ -960,26 +1120,28 @@ export class DoomRaytraceRenderer {
     }
 
     // =========================================================================
-    // PASS 6: FINAL ACES FILMIC TONE MAPPING + CAS SHARPENING TO SCREEN
+    // PASS 6: FINAL AgX / ACES TONE MAPPING + AUTO-EXPOSURE + CAS TO SCREEN
     // =========================================================================
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     {
       const { prog, uniforms: u } = this.progs.tonemap;
       gl.useProgram(prog);
-      this._bindTex(0, R.hdrTex, u.uHdrTex);
+      this._bindTex(0, R.taaHdr[curr], u.uHdrTex);
       this._bindTex(1, R.bloomOut, u.uBloomTex);
+      this._bindTex(2, R.expTex[curr], u.uExposureTex);
       gl.uniform2f(u.uTexelSize, 1.0 / w, 1.0 / h);
       gl.uniform1f(u.uBloomIntensity, S.bloomIntensity);
       gl.uniform1f(u.uExposure, S.exposure);
+      gl.uniform1i(u.uAutoExposure, S.autoExposure ? 1 : 0);
+      gl.uniform1i(u.uToneMapper, S.toneMapper);
       gl.uniform4fv(u.uScreenTint, screenTint);
       gl.uniform1i(u.uDebugMode, S.debugMode);
       gl.uniform1f(u.uSplitPos, S.splitPos);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
-    // Swap ping-pong buffers & save current camera matrix for next frame's motion vectors
-    this.prevViewProj.set(this.currViewProj);
+    this.prevViewProjUnjittered.set(this.currViewProjUnjittered);
     this.ping = prev;
     this.frameIdx++;
     this.resetAccum = false;

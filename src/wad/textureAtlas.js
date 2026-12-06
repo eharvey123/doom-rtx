@@ -137,6 +137,11 @@ function classifyMaterial(name, isFlat) {
     normalScale = 2.0;
   }
 
+  // Flag bit 32 = enable Parallax Occlusion Mapping (skip sky, liquid, flat carpet, alpha masks)
+  if (!n.startsWith('NUKAGE') && n !== 'FLAT14' && n !== 'FLOOR6_1' && n !== 'FLOOR6_2') {
+    flags |= 32;
+  }
+
   return { roughness, metallic, normalScale, emissiveMode, emissiveScale, emissiveTint, flags };
 }
 
@@ -265,6 +270,12 @@ function buildPbrForTexture(tex, mat) {
         }
       }
 
+      // Store smoothed contrast-normalized heightfield in emissive alpha channel for zero-VRAM POM!
+      // Combine luminance with local edge bevel so seams/mortar recess and raised tiles/rivets pop.
+      const smoothH = (tl + tc + tr + ml + 2.0 * lum + mr + bl + bc + br) * 0.1;
+      const heightVal = Math.max(0.0, Math.min(1.0, smoothH * 1.15 - 0.06));
+      em[o + 3] = Math.round(heightVal * 255);
+
       if (emWeight > 0.02) {
         const er = Math.min(255, Math.round(r * mat.emissiveTint[0] * emWeight));
         const eg = Math.min(255, Math.round(g * mat.emissiveTint[1] * emWeight));
@@ -272,7 +283,6 @@ function buildPbrForTexture(tex, mat) {
         em[o] = er;
         em[o + 1] = eg;
         em[o + 2] = eb;
-        em[o + 3] = Math.min(255, Math.round(emWeight * 255));
         totalEmR += er / 255.0;
         totalEmG += eg / 255.0;
         totalEmB += eb / 255.0;

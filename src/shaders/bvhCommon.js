@@ -1,10 +1,9 @@
-// Shared GLSL 300 es library: BVH2 traversal, WAD atlas sampling, PBR helpers, Phobos Sky Dome
+// Shared GLSL 300 es library: BVH2 traversal, WAD atlas sampling, Textured Sprite Reflections, Phobos Sky Dome
 
 export const FULLSCREEN_VERT = `#version 300 es
 precision highp float;
 out vec2 vUv;
 void main() {
-  // Fullscreen triangle (zero VBO needed)
   vec2 pos = vec2((gl_VertexID & 1) << 2, (gl_VertexID & 2) << 1) - 1.0;
   vUv = pos * 0.5 + 0.5;
   gl_Position = vec4(pos, 0.0, 1.0);
@@ -21,13 +20,12 @@ const int BVH_TEX_SHIFT = 10;
 uniform sampler2D uBvhNodes;
 uniform sampler2D uBvhTris;
 uniform sampler2D uAtlasAlbedo;
-uniform sampler2D uAtlasPbr;
 uniform sampler2D uAtlasEmissive;
 uniform sampler2D uTexMeta;
-uniform sampler2D uSectorLightTex;
+// Unified 512x3 RGBA32F Scene State Texture (Row 0: Sector Lights, Row 1: 64 Lights x 2, Row 2: 32 Entities x 3)
+uniform sampler2D uSceneDataTex;
 uniform sampler2D uSkyTex;
-uniform sampler2D uLightsTex;
-uniform sampler2D uEntitiesTex;
+uniform sampler2D uSpriteAlbedo;
 
 uniform int uLightCount;
 uniform int uEntityCount;
@@ -46,7 +44,6 @@ uniform float uSunCosHalfAngle;
 uniform float uSkyIntensity;
 uniform float uEmissiveMult;
 
-// Fast texel fetch helpers for 1024-wide RGBA32F buffers
 vec4 fetchNodeTexel(int idx) {
   return texelFetch(uBvhNodes, ivec2(idx & BVH_TEX_MASK, idx >> BVH_TEX_SHIFT), 0);
 }
@@ -74,33 +71,37 @@ vec2 mapAtlasUv(int texId, vec2 uv, out vec4 meta1) {
   vec4 rect = texelFetch(uTexMeta, ivec2(tid, 0), 0);
   meta1 = texelFetch(uTexMeta, ivec2(tid, 1), 0);
   vec2 localUv = fract(uv);
-  // Inset by half a texel so linear filtering stays strictly inside the tile
   vec2 halfPx = vec2(0.5) / vec2(2048.0);
   vec2 clamped = clamp(localUv * rect.zw, halfPx, max(halfPx, rect.zw - halfPx));
   return rect.xy + clamped;
 }
 
 float getSectorLight(int sectorId) {
-  return texelFetch(uSectorLightTex, ivec2(sectorId & 511, 0), 0).r;
+  return texelFetch(uSceneDataTex, ivec2(sectorId & 511, 0), 0).r;
 }
 
-// Physical Mars / Phobos Sky Dome blended seamlessly with WAD SKY1 mountain panorama
+vec4 fetchLight0(int idx) {
+  return texelFetch(uSceneDataTex, ivec2(idx * 2, 1), 0);
+}
+
+vec4 fetchLight1(int idx) {
+  return texelFetch(uSceneDataTex, ivec2(idx * 2 + 1, 1), 0);
+}
+
+// Physical Mars / Phobos Sky Dome blended with WAD SKY1 mountain panorama
 vec3 evalSky(vec3 dir) {
   vec3 d = normalize(dir);
   float elev = clamp(d.y, -0.25, 1.0);
   float hFactor = pow(1.0 - max(elev, 0.0), 2.6);
   vec3 grad = mix(uSkyZenith, uSkyHorizon, hFactor);
 
-  // Sample authentic WAD SKY1 mountain skyline along horizon band
   float az = atan(d.z, d.x);
   float skyU = fract(az * (2.0 / PI));
   float skyV = clamp(1.0 - (elev + 0.08) * 1.45, 0.02, 0.98);
   vec3 wadSky = pow(texture(uSkyTex, vec2(skyU, skyV)).rgb, vec3(2.2));
-  // Blend mountain silhouette in lower sky, smooth atmospheric gradient above
   float mountainBlend = smoothstep(0.58, 0.04, elev);
   vec3 baseSky = mix(grad, wadSky * (uSkyHorizon * 1.15 + uSkyZenith * 0.55) * 1.45, mountainBlend * 0.72);
 
-  // Rayleigh/Mie solar glow + physically-sized blazing sun disk matching uSunCosHalfAngle
   float sunCos = max(dot(d, uSunDir), 0.0);
   float mieGlow = pow(sunCos, 24.0) * 0.24 + pow(sunCos, 160.0) * 1.15;
   float diskEdge = max(0.00004, (1.0 - uSunCosHalfAngle) * 0.35);
@@ -110,7 +111,6 @@ vec3 evalSky(vec3 dir) {
   return (baseSky * uSkyIntensity + sunTerm);
 }
 
-// Fast slab AABB intersection (returns tNear if hit within [0, maxT], else 1e20)
 float intersectAABB(vec3 ro, vec3 invDir, vec3 bMin, vec3 bMax, float maxT) {
   vec3 t0 = (bMin - ro) * invDir;
   vec3 t1 = (bMax - ro) * invDir;
@@ -139,7 +139,6 @@ struct HitInfo {
   bool hit;
 };
 
-// Ordered front-to-back BVH2 closest-hit traversal
 HitInfo traceClosestHit(vec3 ro, vec3 rd, float maxT) {
   HitInfo info;
   info.t = maxT;
@@ -147,8 +146,6 @@ HitInfo traceClosestHit(vec3 ro, vec3 rd, float maxT) {
   info.bvhSteps = 0;
 
   vec3 invDir = safeInvDir(rd);
-
-  // Quick root AABB check
   vec4 r0 = fetchNodeTexel(0);
   vec4 r1 = fetchNodeTexel(1);
   if (intersectAABB(ro, invDir, r0.xyz, r1.xyz, maxT) >= 1e19) {
@@ -167,7 +164,6 @@ HitInfo traceClosestHit(vec3 ro, vec3 rd, float maxT) {
     float rc = n1.w;
 
     if (rc > 0.5) {
-      // Leaf node: test triangles
       int first = int(n0.w + 0.5);
       int count = int(rc + 0.5);
       for (int i = 0; i < 6; i++) {
@@ -194,7 +190,6 @@ HitInfo traceClosestHit(vec3 ro, vec3 rd, float maxT) {
           int texId = meta & 511;
           vec2 hitUv = vec2(t0.w + u * t2.w + v * t3.y, t1.w + u * t3.x + v * t3.z);
 
-          // Alpha-test masked grates/railings
           if ((meta & 262144) != 0) {
             vec4 dummyMeta;
             vec2 auv = mapAtlasUv(texId, hitUv, dummyMeta);
@@ -211,7 +206,6 @@ HitInfo traceClosestHit(vec3 ro, vec3 rd, float maxT) {
         }
       }
     } else {
-      // Internal node: ordered front-to-back child descent
       int leftChild = int(n0.w + 0.5);
       int rightChild = int(-rc + 0.5);
 
@@ -245,7 +239,6 @@ HitInfo traceClosestHit(vec3 ro, vec3 rd, float maxT) {
       }
     }
 
-    // Pop next valid node from stack
     bool found = false;
     while (sp > 0) {
       sp--;
@@ -261,10 +254,8 @@ HitInfo traceClosestHit(vec3 ro, vec3 rd, float maxT) {
   return info;
 }
 
-// Fast early-exit shadow occlusion ray through BVH2 (returns true if OCCLUDED)
 bool traceShadowRay(vec3 ro, vec3 rd, float maxT) {
   vec3 invDir = safeInvDir(rd);
-
   vec4 r0 = fetchNodeTexel(0);
   vec4 r1 = fetchNodeTexel(1);
   if (intersectAABB(ro, invDir, r0.xyz, r1.xyz, maxT) >= 1e19) {
@@ -355,15 +346,19 @@ bool traceShadowRay(vec3 ro, vec3 rd, float maxT) {
   return false;
 }
 
-// Fast analytical cylinder occlusion for live enemies & barrels casting shadows
+// 3-texel entity layout in Row 2 of uSceneDataTex (up to 32 entities):
+//   3*i + 0: (footX, footY, footZ, signedShadowRadius)
+//   3*i + 1: (spriteWidth, spriteHeight, emBoost, flipX)
+//   3*i + 2: (u0, v0, u1, v1) in Sprite Atlas!
+
 bool traceEntityShadow(vec3 ro, vec3 rd, float maxT) {
-  int cnt = min(uEntityCount, 24);
-  for (int i = 0; i < 24; i++) {
+  int cnt = min(uEntityCount, 28);
+  for (int i = 0; i < 28; i++) {
     if (i >= cnt) break;
-    vec4 e0 = texelFetch(uEntitiesTex, ivec2(i * 2, 0), 0); // pos.xyz (feet), radius
-    vec4 e1 = texelFetch(uEntitiesTex, ivec2(i * 2 + 1, 0), 0); // color.rgb, height
+    vec4 e0 = texelFetch(uSceneDataTex, ivec2(i * 3, 2), 0);
     float rad = e0.w;
     if (rad <= 0.5) continue;
+    vec4 e1 = texelFetch(uSceneDataTex, ivec2(i * 3 + 1, 2), 0);
     vec2 oc = ro.xz - e0.xz;
     float a = dot(rd.xz, rd.xz);
     if (a < 1e-6) continue;
@@ -372,45 +367,60 @@ bool traceEntityShadow(vec3 ro, vec3 rd, float maxT) {
     float disc = b * b - a * c;
     if (disc > 0.0) {
       float t = (-b - sqrt(disc)) / a;
-      if (t > 2.0 && t < maxT) {
+      if (t > 1.5 && t < maxT) {
         float y = ro.y + rd.y * t;
-        if (y >= e0.y && y <= e0.y + e1.w) return true;
+        if (y >= e0.y && y <= e0.y + e1.y) return true;
       }
     }
   }
   return false;
 }
 
-// Fast entity reflection hit so enemies, barrels, lamps & fireballs appear in glossy floors!
-bool traceEntityReflection(vec3 ro, vec3 rd, inout float bestT, out vec3 entColor, out bool isEmissive) {
+// Actual TEXTURED Sprite Billboard Reflections!
+bool traceEntityReflection(vec3 ro, vec3 rd, inout float bestT, out vec3 entAlbedo, out vec3 entEmissive) {
   bool hit = false;
-  entColor = vec3(0.0);
-  isEmissive = false;
-  int cnt = min(uEntityCount, 24);
-  for (int i = 0; i < 24; i++) {
+  entAlbedo = vec3(0.0);
+  entEmissive = vec3(0.0);
+
+  float horizLen = length(rd.xz);
+  if (horizLen < 1e-4) return false;
+  vec3 nFlat = vec3(-rd.x / horizLen, 0.0, -rd.z / horizLen);
+  vec3 rFlat = vec3(-nFlat.z, 0.0, nFlat.x);
+  float denom = dot(rd, nFlat);
+  if (abs(denom) < 1e-5) return false;
+
+  int cnt = min(uEntityCount, 28);
+  for (int i = 0; i < 28; i++) {
     if (i >= cnt) break;
-    vec4 e0 = texelFetch(uEntitiesTex, ivec2(i * 2, 0), 0);
-    vec4 e1 = texelFetch(uEntitiesTex, ivec2(i * 2 + 1, 0), 0);
-    float rad = abs(e0.w);
-    if (rad <= 0.5) continue;
-    vec2 oc = ro.xz - e0.xz;
-    float a = dot(rd.xz, rd.xz);
-    if (a < 1e-6) continue;
-    float b = dot(oc, rd.xz);
-    float c = dot(oc, oc) - rad * rad;
-    float disc = b * b - a * c;
-    if (disc > 0.0) {
-      float t = (-b - sqrt(disc)) / a;
-      if (t > 4.0 && t < bestT) {
-        float y = ro.y + rd.y * t;
-        if (y >= e0.y && y <= e0.y + e1.w) {
-          bestT = t;
-          entColor = e1.rgb;
-          isEmissive = e0.w < 0.0; // negative radius encodes emissive entity (lamp/fireball/explosion)
-          hit = true;
-        }
-      }
-    }
+    vec4 e0 = texelFetch(uSceneDataTex, ivec2(i * 3, 2), 0);
+    vec4 e1 = texelFetch(uSceneDataTex, ivec2(i * 3 + 1, 2), 0);
+    float w = e1.x;
+    float h = e1.y;
+    if (w <= 1.0 || h <= 1.0) continue;
+
+    float t = dot(e0.xyz - ro, nFlat) / denom;
+    if (t <= 3.0 || t >= bestT) continue;
+
+    vec3 hitP = ro + rd * t;
+    float localY = (hitP.y - e0.y) / h;
+    if (localY < 0.0 || localY > 1.0) continue;
+
+    float localX = dot(hitP - e0.xyz, rFlat) / w + 0.5;
+    if (localX < 0.0 || localX > 1.0) continue;
+
+    vec4 uvRect = texelFetch(uSceneDataTex, ivec2(i * 3 + 2, 2), 0);
+    float uMix = e1.w > 0.5 ? (1.0 - localX) : localX;
+    float vMix = 1.0 - localY;
+    vec2 suv = vec2(mix(uvRect.x, uvRect.z, uMix), mix(uvRect.y, uvRect.w, vMix));
+
+    vec4 spCol = textureLod(uSpriteAlbedo, suv, 0.0);
+    if (spCol.a < 0.5) continue;
+
+    bestT = t;
+    entAlbedo = pow(spCol.rgb, vec3(2.2));
+    float lum = dot(entAlbedo, vec3(0.2126, 0.7152, 0.0722));
+    entEmissive = (e1.z > 1.4) ? entAlbedo * (e1.z * smoothstep(0.18, 0.72, lum) * 0.85) : vec3(0.0);
+    hit = true;
   }
   return hit;
 }

@@ -482,8 +482,30 @@ selDebug.addEventListener('change', () => {
   updateTopBarButtons();
 });
 
+document.getElementById('sel-tonemap').addEventListener('change', (e) => {
+  renderer.settings.toneMapper = parseInt(e.target.value, 10);
+});
+
 document.getElementById('chk-svgf').addEventListener('change', (e) => {
   renderer.settings.enableSvgf = e.target.checked;
+  renderer.resetAccum = true;
+});
+document.getElementById('chk-restir').addEventListener('change', (e) => {
+  renderer.settings.enableRestir = e.target.checked;
+  renderer.resetAccum = true;
+});
+document.getElementById('chk-ssgi').addEventListener('change', (e) => {
+  renderer.settings.enableSsGi = e.target.checked;
+});
+document.getElementById('chk-pom').addEventListener('change', (e) => {
+  renderer.settings.enablePom = e.target.checked;
+});
+document.getElementById('chk-taa').addEventListener('change', (e) => {
+  renderer.settings.enableTaa = e.target.checked;
+  renderer.resetAccum = true;
+});
+document.getElementById('chk-autoexp').addEventListener('change', (e) => {
+  renderer.settings.autoExposure = e.target.checked;
   renderer.resetAccum = true;
 });
 document.getElementById('chk-dynres').addEventListener('change', (e) => {
@@ -589,8 +611,8 @@ function tick(now) {
   // Pack visible sprites & dynamic shadow/reflection cylinders
   const spriteCnt = game.packRenderInstances(renderer);
 
-  // Execute 6-pass WebGL2 Raytracing + SVGF + Volumetric + Bloom Pipeline!
-  renderer.render(cam, spriteCnt, game.time, screenTint);
+  // Execute full multi-pass WebGL2 Raytracing + ReSTIR + Split SVGF + Temporal Volumetrics + TAA + AgX pipeline!
+  renderer.render(cam, spriteCnt, game.time, rawDt, screenTint);
 
   // Draw 2D weapon viewmodel, HUD & automap
   hud.render(game, renderer.settings, window.innerWidth, window.innerHeight, isDrawerOpen);

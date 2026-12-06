@@ -141,11 +141,19 @@
             <select id="sel-debug">
               <option value="0" selected>Final Raytraced RTX</option>
               <option value="1">Split (Classic vs RTX)</option>
-              <option value="2">Diffuse GI Irradiance</option>
+              <option value="7">Direct Shadows Only</option>
+              <option value="2">Indirect GI + Contact AO</option>
               <option value="3">Specular Reflections</option>
               <option value="4">Volumetric God Rays</option>
-              <option value="5">PBR Normals</option>
+              <option value="5">PBR Normals &amp; POM</option>
               <option value="6">BVH Heatmap</option>
+            </select>
+          </div>
+          <div class="control-row">
+            <label for="sel-tonemap">Tone</label>
+            <select id="sel-tonemap">
+              <option value="0" selected>AgX Cinematic (Vivid HDR)</option>
+              <option value="1">ACES Filmic</option>
             </select>
           </div>
         </section>
@@ -213,7 +221,12 @@
             <input id="rng-scale" type="range" min="0.4" max="1.0" step="0.05" value="0.80">
           </div>
           <div class="toggle-grid">
-            <label class="toggle-chip"><input id="chk-svgf" type="checkbox" checked> SVGF Denoiser</label>
+            <label class="toggle-chip"><input id="chk-svgf" type="checkbox" checked> Split SVGF</label>
+            <label class="toggle-chip"><input id="chk-restir" type="checkbox" checked> ReSTIR DI</label>
+            <label class="toggle-chip"><input id="chk-ssgi" type="checkbox" checked> Infinite SSGI</label>
+            <label class="toggle-chip"><input id="chk-pom" type="checkbox" checked> Parallax (POM)</label>
+            <label class="toggle-chip"><input id="chk-taa" type="checkbox" checked> Halton TAA</label>
+            <label class="toggle-chip"><input id="chk-autoexp" type="checkbox" checked> Auto Exposure</label>
             <label class="toggle-chip"><input id="chk-dynres" type="checkbox"> Auto 60 FPS</label>
             <label class="toggle-chip"><input id="chk-flashlight" type="checkbox"> Flashlight [F]</label>
             <label class="toggle-chip"><input id="chk-noclip" type="checkbox"> Free-Fly [V]</label>

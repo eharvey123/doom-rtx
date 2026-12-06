@@ -1372,16 +1372,17 @@ export class DoomGame {
     let spriteCount = 0;
 
     const pushSprite = (x, y, z, prefix, frameChar, rotIdx, secLight, emBoost, isSpectre) => {
-      if (spriteCount >= renderer.maxSprites) return;
+      if (spriteCount >= renderer.maxSprites) return null;
       const resolved = this.wad.resolveSprite(prefix, frameChar, rotIdx);
-      if (!resolved) return;
+      if (!resolved) return null;
       const sp = this.spriteAtlas.spriteMap.get(resolved.name);
-      if (!sp) return;
+      if (!sp) return null;
 
       const hoverY = Math.max(0, sp.topOffset - sp.height);
+      const footY = y + hoverY;
       const o = spriteCount * 12;
       inst[o] = x;
-      inst[o + 1] = y + hoverY;
+      inst[o + 1] = footY;
       inst[o + 2] = z;
       inst[o + 3] = sp.width;
       inst[o + 4] = sp.u0;
@@ -1393,17 +1394,17 @@ export class DoomGame {
       inst[o + 10] = emBoost;
       inst[o + 11] = (resolved.flip ? 1 : 0) | (isSpectre ? 2 : 0);
       spriteCount++;
+      return { sp, flip: resolved.flip, footY };
     };
 
-    // Pack map entities & gather closest 24 for GPU raytraced shadows + glossy reflections
-    const cylCandidates = [];
+    // Pack map entities & gather closest 28 for GPU shadows + ACTUAL TEXTURED SPRITE REFLECTIONS!
+    const reflCandidates = [];
 
     for (const e of this.entities) {
       if (e.pickedUp) continue;
       const sec = this.map.sectors[e.sectorId] || this.map.sectors[0];
       const secLight = Math.max(0.05, sec.lightLevel / 255.0);
 
-      // Compute 8-angle directional rotation index relative to camera
       let rotIdx = 0;
       if (e.def.kind === 'enemy' && e.alive) {
         const angToPlayer = Math.atan2(-(p.z - e.z), p.x - e.x);
@@ -1413,35 +1414,49 @@ export class DoomGame {
       }
 
       const emBoost = e.state === 'exploding' ? 6.0 : (e.def.emissive !== undefined ? e.def.emissive : 1.0);
-      pushSprite(e.x, e.y, e.z, e.prefix, e.frameChar, rotIdx, secLight, emBoost, !!e.def.spectre);
+      const pushed = pushSprite(e.x, e.y, e.z, e.prefix, e.frameChar, rotIdx, secLight, emBoost, !!e.def.spectre);
+      if (!pushed) continue;
 
-      // Add live enemies, barrels & glowing lamps to GPU shadow/reflection cylinder table!
-      if ((e.def.kind === 'enemy' && e.alive) || (e.def.kind === 'barrel' && e.alive) || (e.def.kind === 'prop' && e.def.solid)) {
+      const isReflectable = (
+        (e.def.kind === 'enemy' && e.alive) ||
+        (e.def.kind === 'barrel' && e.alive) ||
+        (e.def.kind === 'prop' && e.def.solid) ||
+        (e.def.kind === 'pickup' && e.def.lightColor)
+      );
+      if (isReflectable) {
         const d2 = (e.x - p.x) ** 2 + (e.z - p.z) ** 2;
         if (d2 < 1200 * 1200) {
-          const isEm = e.def.emissive > 2.5;
-          const col = e.def.color || [0.4, 0.35, 0.3];
-          cylCandidates.push({
+          const shadowRad = (e.def.kind === 'enemy' || e.def.kind === 'barrel' || (e.def.kind === 'prop' && e.def.solid))
+            ? (e.def.radius || 12)
+            : 0;
+          reflCandidates.push({
             d2,
-            x: e.x, y: e.y, z: e.z,
-            rad: isEm ? -e.def.radius : e.def.radius, // negative rad signals emissive entity in reflection shader
-            h: e.def.height,
-            r: col[0], g: col[1], b: col[2],
+            x: e.x, y: pushed.footY, z: e.z,
+            rad: shadowRad,
+            w: pushed.sp.width,
+            h: pushed.sp.height,
+            emBoost,
+            flip: pushed.flip ? 1 : 0,
+            u0: pushed.sp.u0, v0: pushed.sp.v0, u1: pushed.sp.u1, v1: pushed.sp.v1,
           });
         }
       }
     }
 
-    // Pack flying projectiles
+    // Pack flying projectiles (high-priority reflections in floors & nukage!)
     for (const pr of this.projectiles) {
       const f = 'AB'[Math.floor(this.time * 12) & 1];
-      pushSprite(pr.x, pr.y - 10, pr.z, pr.prefix, f, 0, 1.0, 5.5, false);
-      cylCandidates.push({
-        d2: 0, // high priority for reflections!
-        x: pr.x, y: pr.y - 8, z: pr.z,
-        rad: -8, h: 16,
-        r: pr.lightColor[0], g: pr.lightColor[1], b: pr.lightColor[2],
-      });
+      const pushed = pushSprite(pr.x, pr.y - 10, pr.z, pr.prefix, f, 0, 1.0, 5.5, false);
+      if (pushed) {
+        reflCandidates.push({
+          d2: 0,
+          x: pr.x, y: pushed.footY, z: pr.z,
+          rad: 0,
+          w: pushed.sp.width, h: pushed.sp.height,
+          emBoost: 5.5, flip: 0,
+          u0: pushed.sp.u0, v0: pushed.sp.v0, u1: pushed.sp.u1, v1: pushed.sp.v1,
+        });
+      }
     }
 
     // Pack explosions & impact puffs
@@ -1450,16 +1465,17 @@ export class DoomGame {
       pushSprite(fx.x, fx.y - 14, fx.z, fx.prefix, fx.frames[Math.max(0, idx)], 0, 1.0, 6.5, false);
     }
 
-    // Upload top 24 closest entities into renderer.entitiesData
-    cylCandidates.sort((a, b) => a.d2 - b.d2);
-    const eCnt = Math.min(24, cylCandidates.length);
+    // Upload top 28 closest entities (3 texels = 12 floats each) into renderer.entitiesData
+    reflCandidates.sort((a, b) => a.d2 - b.d2);
+    const eCnt = Math.min(28, reflCandidates.length);
     const ed = renderer.entitiesData;
     ed.fill(0);
     for (let i = 0; i < eCnt; i++) {
-      const c = cylCandidates[i];
-      const o = i * 8;
+      const c = reflCandidates[i];
+      const o = i * 12;
       ed[o] = c.x; ed[o + 1] = c.y; ed[o + 2] = c.z; ed[o + 3] = c.rad;
-      ed[o + 4] = c.r; ed[o + 5] = c.g; ed[o + 6] = c.b; ed[o + 7] = c.h;
+      ed[o + 4] = c.w; ed[o + 5] = c.h; ed[o + 6] = c.emBoost; ed[o + 7] = c.flip;
+      ed[o + 8] = c.u0; ed[o + 9] = c.v0; ed[o + 10] = c.u1; ed[o + 11] = c.v1;
     }
     renderer.uploadDynamicEntities(eCnt);
 
