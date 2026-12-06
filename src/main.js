@@ -5,12 +5,16 @@ import { buildMapGeometry } from './map/mapGeometry.js';
 import { DynamicBVH } from './rt/bvh.js';
 import { extractMapLights, packActiveLights } from './rt/lightExtractor.js';
 import { DoomRaytraceRenderer, ATMOSPHERE_PRESETS, QUALITY_PRESETS } from './rt/renderer.js';
+import { XdrHdrPresenter } from './rt/hdrPresenter.js';
 import { DoomGame } from './game/doomGame.js';
 import { HudRenderer } from './hud/hudRenderer.js';
 
 // Application bootstrap & real-time loop
 const glCanvas = document.getElementById('gl-canvas');
+const hdrCanvas = document.getElementById('hdr-canvas');
 const hudCanvas = document.getElementById('hud-canvas');
+const rtxBadge = document.getElementById('rtx-badge');
+const hdrStatusEl = document.getElementById('hdr-status');
 const startOverlay = document.getElementById('start-overlay');
 const loadStatus = document.getElementById('load-status');
 const btnPlay = document.getElementById('btn-play');
@@ -88,6 +92,7 @@ if (supportsPopover) {
 }
 
 let renderer;
+let hdrPresenter;
 let wad;
 let worldAtlas;
 let spriteAtlas;
@@ -419,6 +424,53 @@ function bindSlider(id, valId, fmt, onChange) {
   return { el, valEl, set(v) { el.value = String(v); valEl.textContent = fmt(v); } };
 }
 
+function applyHdrState() {
+  if (!renderer || !hdrPresenter) return;
+  const wantHdr = renderer.settings.enableHdr;
+  const chkHdr = document.getElementById('chk-hdr');
+
+  if (wantHdr && hdrPresenter.available) {
+    renderer.configureBackbuffer(1);
+    hdrPresenter.setActive(true);
+    rtxBadge.textContent = 'RTX · XDR HDR';
+    rtxBadge.classList.add('xdr-active');
+    hdrStatusEl.textContent = hdrPresenter.statusText;
+  } else if (wantHdr && renderer.hasNativeWebglHdr) {
+    hdrPresenter.setActive(false);
+    renderer.configureBackbuffer(2);
+    rtxBadge.textContent = 'RTX · XDR HDR';
+    rtxBadge.classList.add('xdr-active');
+    hdrStatusEl.textContent = 'Native WebGL2 RGBA16F Extended Display-P3 HDR Active';
+  } else {
+    hdrPresenter.setActive(false);
+    renderer.configureBackbuffer(0);
+    rtxBadge.textContent = renderer.hasDisplayP3 ? 'RTX · P3' : 'RTX';
+    rtxBadge.classList.remove('xdr-active');
+    if (wantHdr && !hdrPresenter.available && !renderer.hasNativeWebglHdr) {
+      hdrStatusEl.textContent = hdrPresenter.statusText;
+      if (chkHdr) chkHdr.checked = false;
+    } else {
+      hdrStatusEl.textContent = renderer.hasDisplayP3
+        ? 'SDR Mode · Apple Display-P3 Wide Color Gamut'
+        : 'SDR Mode · Standard sRGB';
+    }
+  }
+}
+
+document.getElementById('chk-hdr').addEventListener('change', (e) => {
+  renderer.settings.enableHdr = e.target.checked;
+  applyHdrState();
+});
+bindSlider('rng-hdr-peak', 'val-hdr-peak', (v) => `${v.toFixed(1)}x (~${Math.round(v * 203)} nits)`, (v) => {
+  renderer.settings.hdrPeak = v;
+});
+bindSlider('rng-hdr-paper', 'val-hdr-paper', (v) => `${v.toFixed(2)}x`, (v) => {
+  renderer.settings.hdrPaperWhite = v;
+});
+bindSlider('rng-hdr-gamut', 'val-hdr-gamut', (v) => v.toFixed(2), (v) => {
+  renderer.settings.hdrGamutBoost = v;
+});
+
 const sSunAz = bindSlider('rng-sun-az', 'val-sun-az', (v) => `${v.toFixed(0)}°`, (v) => { renderer.settings.sunAzimuth = v; });
 const sSunEl = bindSlider('rng-sun-el', 'val-sun-el', (v) => `${v.toFixed(0)}°`, (v) => {
   renderer.settings.sunElevation = v;
@@ -650,8 +702,13 @@ function tick(now) {
   // Pack visible sprites & dynamic shadow/reflection cylinders
   const spriteCnt = game.packRenderInstances(renderer);
 
-  // Execute full multi-pass WebGL2 Raytracing + ReSTIR + Split SVGF + Temporal Volumetrics + TAA + AgX pipeline!
+  // Execute full multi-pass WebGL2 Raytracing + ReSTIR + Split SVGF + Temporal Volumetrics + TAA + XDR HDR!
   renderer.render(cam, spriteCnt, game.time, rawDt, screenTint);
+
+  // Present true >1.0 Display-P3 Extended Dynamic Range luminance on Apple XDR displays!
+  if (hdrPresenter?.active) {
+    hdrPresenter.present(glCanvas, renderer.settings.hdrPeak);
+  }
 
   // Draw 2D weapon viewmodel, HUD & automap
   hud.render(game, renderer.settings, window.innerWidth, window.innerHeight, isDrawerOpen);
@@ -671,6 +728,26 @@ async function boot() {
   try {
     renderer = new DoomRaytraceRenderer(glCanvas);
     renderer.resize(window.innerWidth, window.innerHeight);
+
+    // Initialize Apple XDR Extended Dynamic Range (EDR) HDR presenter (zero-flag WebGPU + native WebGL2 fallback)
+    hdrPresenter = new XdrHdrPresenter(hdrCanvas);
+    const hasWebGpuHdr = await hdrPresenter.init(renderer.hasDrawingBufferStorage);
+    if (!hasWebGpuHdr) {
+      renderer.tryEnableNativeWebglHdr();
+    }
+    // Auto-enable HDR on XDR / HDR displays; stay in crisp SDR on non-HDR monitors (user can still toggle on!)
+    renderer.settings.enableHdr = hdrPresenter.displayIsHdr && (hasWebGpuHdr || renderer.hasNativeWebglHdr);
+    document.getElementById('chk-hdr').checked = renderer.settings.enableHdr;
+    applyHdrState();
+
+    // React dynamically if the user drags the browser window between an Apple XDR display and an SDR screen!
+    const hdrMq = window.matchMedia?.('(dynamic-range: high)');
+    hdrMq?.addEventListener?.('change', (e) => {
+      hdrPresenter.displayIsHdr = e.matches;
+      renderer.settings.enableHdr = e.matches && (hdrPresenter.available || renderer.hasNativeWebglHdr);
+      document.getElementById('chk-hdr').checked = renderer.settings.enableHdr;
+      applyHdrState();
+    });
 
     const wadUrl = `${import.meta.env.BASE_URL}DOOM1.WAD`;
     const resp = await fetch(wadUrl);

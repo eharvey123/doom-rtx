@@ -25,12 +25,16 @@
       overflow: hidden;
       background: #050608;
     }
-    #gl-canvas, #hud-canvas {
+    #gl-canvas, #hdr-canvas, #hud-canvas {
       position: absolute;
       inset: 0;
       width: 100%;
       height: 100%;
       display: block;
+    }
+    #hdr-canvas {
+      display: none;
+      pointer-events: none;
     }
     #hud-canvas {
       pointer-events: none;
@@ -41,12 +45,13 @@
 <body>
   <main id="viewport-shell">
     <canvas id="gl-canvas" aria-label="DOOM RTX WebGL2 Raytraced Viewport"></canvas>
+    <canvas id="hdr-canvas" aria-hidden="true"></canvas>
     <canvas id="hud-canvas" aria-hidden="true"></canvas>
 
     <!-- Top Telemetry & Action Bar -->
     <header id="top-bar" class="hud-chrome">
       <div class="brand-cluster">
-        <span class="rtx-badge">RTX</span>
+        <span id="rtx-badge" class="rtx-badge">RTX</span>
         <span id="map-label" class="map-label">E1M1 · HANGAR</span>
         <span id="telemetry-readout" class="telemetry-readout" aria-live="off">INIT...</span>
       </div>
@@ -156,6 +161,26 @@
                 <option value="0" selected>AgX Cinematic (Vivid HDR)</option>
                 <option value="1">ACES Filmic</option>
               </select>
+            </div>
+          </div>
+        </details>
+
+        <details class="panel-group" open>
+          <summary>Apple XDR / HDR Display</summary>
+          <div class="group-content">
+            <div id="hdr-status" class="hdr-status">Detecting HDR display…</div>
+            <label class="toggle-chip"><input id="chk-hdr" type="checkbox" checked> Enable Full XDR HDR Output</label>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-hdr-peak">HDR Peak Brightness</label><span id="val-hdr-peak">4.8x (~975 nits)</span></div>
+              <input id="rng-hdr-peak" type="range" min="1.5" max="8.0" step="0.1" value="4.8">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-hdr-paper">Paper White (Midtones)</label><span id="val-hdr-paper">1.00x</span></div>
+              <input id="rng-hdr-paper" type="range" min="0.55" max="1.65" step="0.05" value="1.00">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-hdr-gamut">Display-P3 Wide Gamut Boost</label><span id="val-hdr-gamut">0.18</span></div>
+              <input id="rng-hdr-gamut" type="range" min="0.00" max="0.45" step="0.02" value="0.18">
             </div>
           </div>
         </details>

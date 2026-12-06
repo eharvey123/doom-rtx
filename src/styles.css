@@ -52,6 +52,22 @@
   border-radius: 4px;
 }
 
+.rtx-badge.xdr-active {
+  background: linear-gradient(135deg, #ffb347, #39ff88);
+  box-shadow: 0 0 12px rgba(255, 179, 71, 0.45);
+}
+
+.hdr-status {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--emerald);
+  background: rgba(57, 255, 136, 0.08);
+  border: 1px solid rgba(57, 255, 136, 0.25);
+  border-radius: 6px;
+  padding: 6px 8px;
+  line-height: 1.35;
+}
+
 .map-label {
   font-family: var(--mono);
   font-size: 12px;

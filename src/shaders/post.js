@@ -331,7 +331,7 @@ void main() {
 }
 `;
 
-// Pass 6: AgX & ACES Filmic Tone Mapping + HDR Bloom + CAS Sharpening + Damage FX
+// Pass 6: True Apple XDR Extended HDR (Display-P3 + ST.2084 PQ) & SDR AgX/ACES Tone Mapping
 export const TONEMAP_FRAG = `#version 300 es
 precision highp float;
 
@@ -345,12 +345,24 @@ uniform float uBloomIntensity;
 uniform float uExposure;
 uniform float uSharpness;
 uniform int uAutoExposure;
-uniform int uToneMapper; // 0 = AgX Cinematic, 1 = ACES Filmic
+uniform int uToneMapper;    // 0 = AgX Cinematic, 1 = ACES Filmic
+uniform int uHdrOutputMode; // 0 = SDR (sRGB/P3 0..1), 1 = XDR PQ-Encoded (for WebGPU EDR), 2 = Native WebGL2 Extended Linear
+uniform float uHdrPeak;     // Linear EDR peak headroom (1.0 = 203 nits SDR, 5.0 = ~1000 nits, 7.8 = ~1600 nits XDR!)
+uniform float uHdrPaperWhite;
+uniform float uHdrGamutBoost;
+uniform int uFrameIdx;
 uniform vec4 uScreenTint;
 uniform int uDebugMode;
 uniform float uSplitPos;
 
 out vec4 outColor;
+
+// Exact CIE D65 Rec.709/sRGB -> Apple Display-P3 3x3 matrix (column-major GLSL)
+const mat3 SRGB_TO_P3 = mat3(
+  0.8224621, 0.0331941, 0.0170827,
+  0.1775380, 0.9668058, 0.0723974,
+  0.0000000, 0.0000000, 0.9105199
+);
 
 vec3 acesFilm(vec3 x) {
   const float a = 2.51;
@@ -361,7 +373,7 @@ vec3 acesFilm(vec3 x) {
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
-// Troy Sobotka's AgX Tone Mapper (preserves vivid saturation on green nukage, fireballs & neon lights!)
+// Troy Sobotka's AgX Tone Mapper (SDR)
 vec3 agxDefaultContrastApprox(vec3 x) {
   vec3 x2 = x * x;
   vec3 x4 = x2 * x2;
@@ -394,11 +406,66 @@ vec3 agxTonemap(vec3 val) {
   v = agxMatInv * v;
   v = clamp(v, 0.0, 1.0);
 
-  // Subtle Punchy look (rich blacks & vibrant emissive saturation)
   float luma = dot(v, vec3(0.2126, 0.7152, 0.0722));
   v = pow(v, vec3(1.12));
   v = mix(vec3(luma), v, 1.14);
   return clamp(v, 0.0, 1.0);
+}
+
+// Extended-Range Display-P3 HDR Filmic Tone Mapper (preserves true >1.0 XDR speculars, sun & emissives!)
+// Midtones sit cleanly around uHdrPaperWhite while bright highlights soar smoothly up to uHdrPeak!
+vec3 tonemapHdrExtended(vec3 linearSrgb, float peak, float paperWhite, float gamutBoost) {
+  vec3 c = max(linearSrgb, vec3(0.0));
+  // Subtle micro-contrast toe for deep mini-LED / XDR blacks
+  float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  float toe = lum / (lum + 0.015);
+  c *= mix(toe, 1.0, smoothstep(0.0, 0.14, lum));
+
+  // Scale scene by paper white reference
+  c *= paperWhite;
+
+  // Convert to Apple Display-P3 wide color gamut
+  vec3 p3 = max(SRGB_TO_P3 * c, vec3(0.0));
+
+  // Optional wide-gamut saturation expansion (pushes vivid nukage, fireballs & neon into true P3 space!)
+  if (gamutBoost > 0.001) {
+    float p3Lum = dot(p3, vec3(0.22897, 0.69174, 0.07929));
+    // Boost vibrant colors cleanly without oversaturating near-grey walls
+    p3 = max(mix(vec3(p3Lum), p3, 1.0 + gamutBoost), vec3(0.0));
+  }
+
+  // Smooth per-luminance + slight per-channel rolloff to hardware peak (preserves rich hue in HDR highlights!)
+  float maxC = max(p3.r, max(p3.g, p3.b));
+  float knee = peak * 0.52;
+  if (maxC > knee) {
+    float over = maxC - knee;
+    float head = max(peak - knee, 0.05);
+    // Smooth rational shoulder asymptoting gently to peak
+    float mappedMax = knee + head * (over / (over + head));
+    float scale = mappedMax / max(maxC, 1e-5);
+    vec3 huePreserved = p3 * scale;
+    // Slight AgX-style highlight desaturation ONLY right near absolute peak (>85% of hardware peak)
+    float desat = smoothstep(peak * 0.72, peak * 1.15, mappedMax) * 0.35;
+    float hLum = dot(huePreserved, vec3(0.22897, 0.69174, 0.07929));
+    p3 = mix(huePreserved, vec3(hLum), desat);
+  }
+  return clamp(p3, vec3(0.0), vec3(peak));
+}
+
+// SMPTE ST.2084 PQ OETF (maps linear [0..1] where 1.0 = 10,000 nits -> [0..1] PQ code values)
+vec3 linearToPQ(vec3 lin) {
+  const float m1 = 0.1593017578125;
+  const float m2 = 78.84375;
+  const float c1 = 0.8359375;
+  const float c2 = 18.8515625;
+  const float c3 = 18.6875;
+  vec3 y = pow(clamp(lin, vec3(0.0), vec3(1.0)), vec3(m1));
+  return pow((c1 + c2 * y) / (1.0 + c3 * y), vec3(m2));
+}
+
+float ignDither(vec2 p, int frame) {
+  vec2 pf = p + float(frame & 31) * vec2(5.588238, 11.176476);
+  return fract(52.9829189 * fract(0.06711056 * pf.x + 0.00583715 * pf.y)) - 0.5;
 }
 
 void main() {
@@ -423,29 +490,66 @@ void main() {
 
   vec3 hdr = (sharp + bloom * bloomW) * (uExposure * autoExp);
 
+  // Subtle cinematic edge vignette (applied in linear space before tone mapping!)
+  vec2 q = vUv * 2.0 - 1.0;
+  float vig = clamp(1.0 - dot(q, q) * 0.13, 0.74, 1.0);
+
+  // -------------------------------------------------------------------------
+  // TRUE APPLE XDR EXTENDED HDR OUTPUT PATH (uHdrOutputMode == 1 or 2)
+  // -------------------------------------------------------------------------
+  if (uHdrOutputMode != 0) {
+    vec3 linOut;
+    if (uDebugMode == 5 || uDebugMode == 6) {
+      // Debug maps sit cleanly at SDR reference range
+      linOut = pow(clamp(hdr, 0.0, 1.0), vec3(2.2));
+    } else if (uDebugMode == 1 && vUv.x < uSplitPos) {
+      // Classic 1993 Doom left side of split-screen stays strictly SDR (0..1) to show off XDR HDR on the right!
+      vec3 sdrClassic = pow(agxTonemap(hdr * vig), vec3(2.2));
+      linOut = SRGB_TO_P3 * sdrClassic;
+    } else {
+      linOut = tonemapHdrExtended(hdr * vig, uHdrPeak, uHdrPaperWhite, uHdrGamutBoost);
+    }
+
+    // Pain / pickup / radsuit tint
+    if (uScreenTint.a > 0.001) {
+      vec3 tintLin = SRGB_TO_P3 * pow(uScreenTint.rgb, vec3(2.2)) * uHdrPaperWhite;
+      linOut = mix(linOut, linOut * 0.45 + tintLin * 0.85, clamp(uScreenTint.a, 0.0, 0.75));
+    }
+
+    // Glowing emerald split-screen divider bar (shines at 2.5x SDR white on XDR!)
+    if (uDebugMode == 1 && abs(vUv.x - uSplitPos) < 0.0022) {
+      linOut = vec3(0.25, 2.5, 0.55);
+    }
+
+    if (uHdrOutputMode == 1) {
+      // Encode Linear Display-P3 (1.0 = 203 nits) into SMPTE ST.2084 PQ [0..1] for WebGPU EDR presenter!
+      vec3 pq = linearToPQ(linOut * (203.0 / 10000.0));
+      pq = clamp(pq + ignDither(gl_FragCoord.xy, uFrameIdx) * (1.0 / 255.0), 0.0, 1.0);
+      outColor = vec4(pq, 1.0);
+    } else {
+      // Direct WebGL2 RGBA16F extended linear output
+      outColor = vec4(linOut, 1.0);
+    }
+    return;
+  }
+
+  // -------------------------------------------------------------------------
+  // STANDARD SDR / DISPLAY-P3 OUTPUT PATH (uHdrOutputMode == 0)
+  // -------------------------------------------------------------------------
   vec3 mapped;
   if (uDebugMode == 5 || uDebugMode == 6) {
     mapped = clamp(hdr, 0.0, 1.0);
   } else if (uToneMapper == 0) {
-    // AgX outputs already display-referred nonlinear sRGB-ish curve!
     mapped = agxTonemap(hdr);
   } else {
     mapped = pow(max(acesFilm(hdr), vec3(0.0)), vec3(1.0 / 2.2));
   }
 
-  // Subtle cinematic edge vignette
-  vec2 q = vUv * 2.0 - 1.0;
-  float vig = 1.0 - dot(q, q) * 0.13;
-  mapped *= clamp(vig, 0.74, 1.0);
-
-  // Pain / pickup / radsuit tint
+  mapped *= vig;
   mapped = mix(mapped, mapped * 0.45 + uScreenTint.rgb * 0.65, clamp(uScreenTint.a, 0.0, 0.75));
 
-  if (uDebugMode == 1) {
-    float distBar = abs(vUv.x - uSplitPos);
-    if (distBar < 0.0022) {
-      mapped = vec3(0.35, 1.0, 0.55);
-    }
+  if (uDebugMode == 1 && abs(vUv.x - uSplitPos) < 0.0022) {
+    mapped = vec3(0.35, 1.0, 0.55);
   }
 
   outColor = vec4(mapped, 1.0);

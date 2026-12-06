@@ -217,6 +217,11 @@ export class DoomRaytraceRenderer {
       throw new Error(`GPU supports only ${this.maxDrawBuffers} MRT attachments; 5 required.`);
     }
 
+    this.hasDrawingBufferStorage = typeof gl.drawingBufferStorage === 'function';
+    this.hasNativeWebglHdr = false;
+    this.hasDisplayP3 = window.matchMedia?.('(color-gamut: p3)').matches ?? false;
+    this.hdrOutputMode = 0; // 0=SDR/P3, 1=XDR PQ -> WebGPU EDR, 2=Native WebGL2 Extended Linear
+
     this.settings = {
       quality: 1,
       atrousPasses: 3,
@@ -247,6 +252,10 @@ export class DoomRaytraceRenderer {
       sharpness: 0.36,
       toneMapper: 0,      // 0 = AgX Cinematic, 1 = ACES Filmic
       autoExposure: true,
+      enableHdr: true,
+      hdrPeak: 4.8,       // ~975 nits default on Apple XDR (slider up to 8.0x = ~1600 nits!)
+      hdrPaperWhite: 1.0,
+      hdrGamutBoost: 0.18,
       enableSvgf: true,
       enableRestir: true,
       enableSsGi: true,
@@ -493,13 +502,76 @@ export class DoomRaytraceRenderer {
     this._sceneDataDirty = false;
   }
 
+  configureBackbuffer(mode) {
+    // mode: 0 = SDR/P3 direct on glCanvas, 1 = XDR PQ encoded for WebGPU EDR, 2 = Native WebGL2 RGBA16F Extended
+    const gl = this.gl;
+    this.hdrOutputMode = mode;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+
+    if (mode === 1) {
+      // Keep glCanvas in 'srgb' so copyExternalImageToTexture passes raw PQ values unmodified!
+      if ('drawingBufferColorSpace' in gl) {
+        try { gl.drawingBufferColorSpace = 'srgb'; } catch {}
+      }
+      if (this.hasDrawingBufferStorage && w >= 2 && h >= 2) {
+        try { gl.drawingBufferStorage(gl.RGBA16F, w, h); } catch {}
+      }
+    } else if (mode === 2) {
+      try {
+        if (typeof this.canvas.configureHighDynamicRange === 'function') {
+          this.canvas.configureHighDynamicRange({ mode: 'extended' });
+        }
+        if (this.hasDrawingBufferStorage && w >= 2 && h >= 2) {
+          gl.drawingBufferStorage(gl.RGBA16F, w, h);
+        }
+        if ('drawingBufferColorSpace' in gl) {
+          gl.drawingBufferColorSpace = 'display-p3-linear';
+        }
+        if ('drawingBufferToneMapping' in gl) {
+          gl.drawingBufferToneMapping = { mode: 'extended' };
+        }
+      } catch {
+        this.hdrOutputMode = 0;
+      }
+    } else {
+      // Standard SDR (with Display-P3 wide color gamut on Mac displays!)
+      if (this.hasDrawingBufferStorage && w >= 2 && h >= 2) {
+        try { gl.drawingBufferStorage(gl.RGBA8, w, h); } catch {}
+      }
+      if ('drawingBufferColorSpace' in gl) {
+        try { gl.drawingBufferColorSpace = this.hasDisplayP3 ? 'display-p3' : 'srgb'; } catch {}
+      }
+    }
+  }
+
+  tryEnableNativeWebglHdr() {
+    if (!this.hasDrawingBufferStorage) return false;
+    if (typeof this.canvas.configureHighDynamicRange !== 'function' && !('drawingBufferToneMapping' in this.gl)) {
+      return false;
+    }
+    try {
+      if ('drawingBufferColorSpace' in this.gl) {
+        this.gl.drawingBufferColorSpace = 'display-p3-linear';
+        if (this.gl.drawingBufferColorSpace !== 'display-p3-linear') return false;
+      }
+      this.hasNativeWebglHdr = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   resize(displayW, displayH) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const canvasW = Math.max(2, Math.floor(displayW * dpr));
     const canvasH = Math.max(2, Math.floor(displayH * dpr));
-    if (this.canvas.width !== canvasW || this.canvas.height !== canvasH) {
+    const resizedCanvas = this.canvas.width !== canvasW || this.canvas.height !== canvasH;
+    if (resizedCanvas) {
       this.canvas.width = canvasW;
       this.canvas.height = canvasH;
+      // Re-apply RGBA16F backbuffer storage after any canvas dimension change!
+      this.configureBackbuffer(this.hdrOutputMode);
     }
 
     const rw = Math.max(320, Math.min(1920, Math.floor(canvasW * this.settings.renderScale)));
@@ -1160,6 +1232,11 @@ export class DoomRaytraceRenderer {
       gl.uniform1f(u.uSharpness, S.sharpness);
       gl.uniform1i(u.uAutoExposure, S.autoExposure ? 1 : 0);
       gl.uniform1i(u.uToneMapper, S.toneMapper);
+      gl.uniform1i(u.uHdrOutputMode, this.hdrOutputMode);
+      gl.uniform1f(u.uHdrPeak, S.hdrPeak);
+      gl.uniform1f(u.uHdrPaperWhite, S.hdrPaperWhite);
+      gl.uniform1f(u.uHdrGamutBoost, S.hdrGamutBoost);
+      gl.uniform1i(u.uFrameIdx, this.frameIdx);
       gl.uniform4fv(u.uScreenTint, screenTint);
       gl.uniform1i(u.uDebugMode, S.debugMode);
       gl.uniform1f(u.uSplitPos, S.splitPos);
