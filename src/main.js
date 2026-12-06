@@ -422,9 +422,16 @@ function bindSlider(id, valId, fmt, onChange) {
 const sSunAz = bindSlider('rng-sun-az', 'val-sun-az', (v) => `${v.toFixed(0)}°`, (v) => { renderer.settings.sunAzimuth = v; });
 const sSunEl = bindSlider('rng-sun-el', 'val-sun-el', (v) => `${v.toFixed(0)}°`, (v) => { renderer.settings.sunElevation = v; });
 const sSunInt = bindSlider('rng-sun-int', 'val-sun-int', (v) => v.toFixed(1), (v) => { renderer.settings.sunIntensity = v; });
+bindSlider('rng-sun-size', 'val-sun-size', (v) => `${v.toFixed(2)}°`, (v) => {
+  renderer.settings.sunRadiusDeg = v;
+  renderer.resetAccum = true;
+});
 bindSlider('rng-gi', 'val-gi', (v) => v.toFixed(2), (v) => { renderer.settings.giIntensity = v; });
 bindSlider('rng-spec', 'val-spec', (v) => v.toFixed(2), (v) => { renderer.settings.specIntensity = v; });
 bindSlider('rng-vol', 'val-vol', (v) => v.toFixed(2), (v) => { renderer.settings.volIntensity = v; });
+bindSlider('rng-vol-aniso', 'val-vol-aniso', (v) => v.toFixed(2), (v) => { renderer.settings.volAnisotropy = v; });
+bindSlider('rng-vol-dens', 'val-vol-dens', (v) => v.toFixed(2), (v) => { renderer.settings.volDensity = v; });
+bindSlider('rng-vol-haze', 'val-vol-haze', (v) => v.toFixed(2), (v) => { renderer.settings.volLocalHaze = v; });
 bindSlider('rng-bloom', 'val-bloom', (v) => v.toFixed(2), (v) => { renderer.settings.bloomIntensity = v; });
 bindSlider('rng-emissive', 'val-emissive', (v) => v.toFixed(2), (v) => { renderer.settings.emissiveMult = v; });
 const sScale = bindSlider('rng-scale', 'val-scale', (v) => `${Math.round(v * 100)}%`, (v) => {

@@ -166,7 +166,8 @@ void main() {
   float cRough = cNR.w;
   float cLum = luma(cDiff.rgb);
   float variance = texelFetch(uMoments, px, 0).a;
-  float phiLuma = 3.2 * sqrt(max(variance, 0.0004)) + 0.08;
+  // Tight luminance edge-stopping preserves crisp sun shadow boundaries while smoothing GI noise
+  float phiLuma = 2.0 * sqrt(max(variance, 0.0002)) + 0.035;
 
   // Tighter specular filter on mirror-smooth surfaces so reflections stay razor-sharp!
   float specSpread = smoothstep(0.06, 0.55, cRough);

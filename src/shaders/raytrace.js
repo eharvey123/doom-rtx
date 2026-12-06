@@ -189,12 +189,12 @@ void main() {
   int totalBvhSteps = 0;
 
   // -------------------------------------------------------------------------
-  // 1. RAYTRACED SOFT DIRECTIONAL PHOBOS SUN (through open F_SKY1 portals)
+  // 1. RAYTRACED DIRECTIONAL PHOBOS SUN (controllable angular size / penumbra)
   // -------------------------------------------------------------------------
   if (uSunIntensity > 0.01) {
     float ndlRaw = dot(N, uSunDir);
-    if (ndlRaw > -0.15) {
-      vec3 jSun = sampleCone(uSunDir, 0.9986, rand01(seed), rand01(seed));
+    if (ndlRaw > -0.10) {
+      vec3 jSun = sampleCone(uSunDir, uSunCosHalfAngle, rand01(seed), rand01(seed));
       float ndl = max(dot(N, jSun), 0.0);
       if (ndl > 0.0) {
         bool occ = traceShadowRay(rayOrigin, jSun, 6000.0);

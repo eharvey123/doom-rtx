@@ -119,10 +119,10 @@ void main() {
   vec3 diffuseTerm = diffSamp.rgb * albedo * kD;
   vec3 specularTerm = specSamp * F * uSpecIntensity;
 
-  // Subtle atmospheric aerial perspective fog
-  float fogAmt = 1.0 - exp(-linDepth * 0.00022);
-  vec3 fogCol = vec3(0.028, 0.024, 0.026);
-  vec3 rtxColor = mix(diffuseTerm + specularTerm + emissive, fogCol, fogAmt * 0.45) + vol;
+  // Crisp fog-free indoor contrast: only tiny aerial haze at extreme distances (>1000 units)
+  float farFog = smoothstep(900.0, 3200.0, linDepth) * 0.22;
+  vec3 fogCol = vec3(0.018, 0.016, 0.018);
+  vec3 rtxColor = mix(diffuseTerm + specularTerm + emissive, fogCol, farFog) + vol;
 
   // Debug / Comparison View Modes
   if (uDebugMode == 1) {

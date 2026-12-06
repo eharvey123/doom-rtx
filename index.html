@@ -165,6 +165,10 @@
             <input id="rng-sun-int" type="range" min="0" max="8" step="0.1" value="4.2">
           </div>
           <div class="slider-row">
+            <div class="slider-head"><label for="rng-sun-size">Sun Size (Shadow Softness)</label><span id="val-sun-size">0.55°</span></div>
+            <input id="rng-sun-size" type="range" min="0.10" max="3.50" step="0.05" value="0.55">
+          </div>
+          <div class="slider-row">
             <div class="slider-head"><label for="rng-gi">GI Bounce</label><span id="val-gi">1.55</span></div>
             <input id="rng-gi" type="range" min="0" max="3.5" step="0.05" value="1.55">
           </div>
@@ -173,16 +177,32 @@
             <input id="rng-spec" type="range" min="0" max="2.5" step="0.05" value="1.25">
           </div>
           <div class="slider-row">
-            <div class="slider-head"><label for="rng-vol">Volumetric God Rays</label><span id="val-vol">0.85</span></div>
-            <input id="rng-vol" type="range" min="0" max="2.5" step="0.05" value="0.85">
-          </div>
-          <div class="slider-row">
             <div class="slider-head"><label for="rng-bloom">HDR Bloom</label><span id="val-bloom">0.55</span></div>
             <input id="rng-bloom" type="range" min="0" max="1.5" step="0.05" value="0.55">
           </div>
           <div class="slider-row">
             <div class="slider-head"><label for="rng-emissive">Emissive &amp; Nukage</label><span id="val-emissive">1.40</span></div>
             <input id="rng-emissive" type="range" min="0.2" max="3.0" step="0.05" value="1.40">
+          </div>
+        </section>
+
+        <section class="panel-group">
+          <h3>Volumetric God Rays</h3>
+          <div class="slider-row">
+            <div class="slider-head"><label for="rng-vol">Shaft Strength</label><span id="val-vol">0.85</span></div>
+            <input id="rng-vol" type="range" min="0" max="2.5" step="0.05" value="0.85">
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label for="rng-vol-aniso">Beam Focus (Anisotropy)</label><span id="val-vol-aniso">0.82</span></div>
+            <input id="rng-vol-aniso" type="range" min="0.20" max="0.94" step="0.02" value="0.82">
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label for="rng-vol-dens">Air Dust Density</label><span id="val-vol-dens">0.75</span></div>
+            <input id="rng-vol-dens" type="range" min="0.10" max="2.00" step="0.05" value="0.75">
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label for="rng-vol-haze">Local Lamp / Nukage Haze</label><span id="val-vol-haze">0.10</span></div>
+            <input id="rng-vol-haze" type="range" min="0" max="1.50" step="0.05" value="0.10">
           </div>
         </section>
 

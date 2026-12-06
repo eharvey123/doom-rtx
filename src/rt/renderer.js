@@ -6,7 +6,7 @@ import {
   GBUFFER_SPRITE_FRAG,
 } from '../shaders/gbuffer.js';
 import { RAYTRACE_FRAG } from '../shaders/raytrace.js';
-import { VOLUMETRIC_FRAG } from '../shaders/volumetric.js';
+import { VOLUMETRIC_FRAG, VOLUMETRIC_BILATERAL_FRAG } from '../shaders/volumetric.js';
 import { TEMPORAL_FRAG, ATROUS_FRAG } from '../shaders/svgf.js';
 import {
   BLOOM_EXTRACT_FRAG,
@@ -211,6 +211,7 @@ export class DoomRaytraceRenderer {
       sunAzimuth: 12,
       sunElevation: 18,
       sunIntensity: 4.2,
+      sunRadiusDeg: 0.55,
       sunColor: [1.0, 0.72, 0.40],
       skyZenith: [0.14, 0.20, 0.36],
       skyHorizon: [0.80, 0.36, 0.17],
@@ -219,6 +220,9 @@ export class DoomRaytraceRenderer {
       giIntensity: 1.55,
       specIntensity: 1.25,
       volIntensity: 0.85,
+      volAnisotropy: 0.82,
+      volDensity: 0.75,
+      volLocalHaze: 0.10,
       bloomIntensity: 0.55,
       emissiveMult: 1.40,
       exposure: 1.08,
@@ -235,6 +239,7 @@ export class DoomRaytraceRenderer {
       gbufSprite: createProgram(gl, GBUFFER_SPRITE_VERT, GBUFFER_SPRITE_FRAG, 'gbufSprite'),
       raytrace: createProgram(gl, FULLSCREEN_VERT, RAYTRACE_FRAG, 'raytrace'),
       volumetric: createProgram(gl, FULLSCREEN_VERT, VOLUMETRIC_FRAG, 'volumetric'),
+      volBilateral: createProgram(gl, FULLSCREEN_VERT, VOLUMETRIC_BILATERAL_FRAG, 'volBilateral'),
       temporal: createProgram(gl, FULLSCREEN_VERT, TEMPORAL_FRAG, 'temporal'),
       atrous: createProgram(gl, FULLSCREEN_VERT, ATROUS_FRAG, 'atrous'),
       compositeHdr: createProgram(gl, FULLSCREEN_VERT, COMPOSITE_HDR_FRAG, 'compositeHdr'),
@@ -759,6 +764,7 @@ export class DoomRaytraceRenderer {
       gl.uniform3fv(u.uSkyZenith, S.skyZenith);
       gl.uniform3fv(u.uSkyHorizon, S.skyHorizon);
       gl.uniform1f(u.uSunIntensity, S.sunIntensity);
+      gl.uniform1f(u.uSunCosHalfAngle, Math.cos((Math.max(0.05, S.sunRadiusDeg) * Math.PI) / 180));
       gl.uniform1f(u.uSkyIntensity, S.skyIntensity);
       gl.uniform1f(u.uEmissiveMult, S.emissiveMult);
       gl.uniform1f(u.uGiIntensity, S.giIntensity);
@@ -804,17 +810,19 @@ export class DoomRaytraceRenderer {
       gl.uniform3fv(u.uSunDir, sunDir);
       gl.uniform3fv(u.uSunColor, S.sunColor);
       gl.uniform1f(u.uSunIntensity, S.sunIntensity);
+      gl.uniform1f(u.uVolAnisotropy, S.volAnisotropy);
+      gl.uniform1f(u.uVolDensity, S.volDensity);
+      gl.uniform1f(u.uVolLocalHaze, S.volLocalHaze);
       gl.uniform1i(u.uFlashlightOn, S.flashlightOn ? 1 : 0);
 
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      // Softly denoise half-res volumetric jitter via 9-tap tent filter
+      // Depth-aware bilateral filter stops volumetric shafts sharply at walls, pillars & window frames
       gl.bindFramebuffer(gl.FRAMEBUFFER, R.volFboB);
-      const bProg = this.progs.bloomBlur;
-      gl.useProgram(bProg.prog);
-      this._bindTex(0, R.volTexA, bProg.uniforms.uTex);
-      gl.uniform2f(bProg.uniforms.uTexelSize, 1.0 / R.vw, 1.0 / R.vh);
-      gl.uniform1f(bProg.uniforms.uSpread, 1.35);
+      const vb = this.progs.volBilateral;
+      gl.useProgram(vb.prog);
+      this._bindTex(0, R.volTexA, vb.uniforms.uVolTex);
+      gl.uniform2f(vb.uniforms.uTexelSize, 1.0 / R.vw, 1.0 / R.vh);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 

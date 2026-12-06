@@ -42,6 +42,7 @@ uniform vec3 uSunColor;
 uniform vec3 uSkyZenith;
 uniform vec3 uSkyHorizon;
 uniform float uSunIntensity;
+uniform float uSunCosHalfAngle;
 uniform float uSkyIntensity;
 uniform float uEmissiveMult;
 
@@ -99,11 +100,12 @@ vec3 evalSky(vec3 dir) {
   float mountainBlend = smoothstep(0.58, 0.04, elev);
   vec3 baseSky = mix(grad, wadSky * (uSkyHorizon * 1.15 + uSkyZenith * 0.55) * 1.45, mountainBlend * 0.72);
 
-  // Rayleigh/Mie solar glow + sharp blazing sun disk
+  // Rayleigh/Mie solar glow + physically-sized blazing sun disk matching uSunCosHalfAngle
   float sunCos = max(dot(d, uSunDir), 0.0);
-  float mieGlow = pow(sunCos, 10.0) * 0.45 + pow(sunCos, 96.0) * 1.8;
-  float sunDisk = smoothstep(0.9982, 0.9994, sunCos) * 18.0;
-  vec3 sunTerm = uSunColor * (mieGlow + sunDisk) * (uSunIntensity * 0.28);
+  float mieGlow = pow(sunCos, 24.0) * 0.24 + pow(sunCos, 160.0) * 1.15;
+  float diskEdge = max(0.00004, (1.0 - uSunCosHalfAngle) * 0.35);
+  float sunDisk = smoothstep(uSunCosHalfAngle - diskEdge, uSunCosHalfAngle + diskEdge * 0.4, sunCos) * 26.0;
+  vec3 sunTerm = uSunColor * (mieGlow + sunDisk) * (uSunIntensity * 0.26);
 
   return (baseSky * uSkyIntensity + sunTerm);
 }
