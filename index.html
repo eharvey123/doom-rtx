@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DOOM RTX — WebGL2 Real-Time Raytraced Engine</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #06070a;
+      color: #f0ece4;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    #viewport-shell {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: #050608;
+    }
+    #gl-canvas, #hud-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #hud-canvas {
+      pointer-events: none;
+    }
+  </style>
+  <link rel="stylesheet" href="/src/styles.css">
+</head>
+<body>
+  <main id="viewport-shell">
+    <canvas id="gl-canvas" aria-label="DOOM RTX WebGL2 Raytraced Viewport"></canvas>
+    <canvas id="hud-canvas" aria-hidden="true"></canvas>
+
+    <!-- Top Telemetry & Action Bar -->
+    <header id="top-bar" class="hud-chrome">
+      <div class="brand-cluster">
+        <span class="rtx-badge">RTX</span>
+        <span id="map-label" class="map-label">E1M1 · HANGAR</span>
+        <span id="telemetry-readout" class="telemetry-readout" aria-live="off">INIT...</span>
+      </div>
+      <div class="action-cluster">
+        <button id="btn-flashlight" type="button" class="pill-btn" title="Toggle Flashlight (F)">
+          <span class="dot"></span>LIGHT [F]
+        </button>
+        <button id="btn-split" type="button" class="pill-btn" title="Compare Classic vs RTX (C)">
+          COMPARE [C]
+        </button>
+        <button id="btn-automap" type="button" class="pill-btn" title="Toggle Automap (Tab)">
+          MAP [TAB]
+        </button>
+        <button id="btn-settings" type="button" class="pill-btn accent" title="RTX Lighting & Engine Settings (G)">
+          RTX SETTINGS [G]
+        </button>
+      </div>
+    </header>
+
+    <!-- Status Notification Toast -->
+    <div id="game-message" class="game-message" role="status" aria-live="polite"></div>
+
+    <!-- Reticle -->
+    <div id="crosshair" class="crosshair" aria-hidden="true"></div>
+
+    <!-- Start / Pause Overlay -->
+    <section id="start-overlay" class="start-overlay" aria-labelledby="start-title">
+      <div class="start-card">
+        <div class="title-eyebrow">REAL-TIME WEBGL2 BVH PATH-TRACED ENGINE</div>
+        <h1 id="start-title" class="doom-title">DOOM <span class="rtx-glow">RTX</span></h1>
+        <p id="load-status" class="load-status">Loading DOOM1.WAD &amp; compiling SAH BVH + PBR atlases…</p>
+
+        <div class="start-actions">
+          <button id="btn-play" type="button" class="primary-cta" disabled>ENTER PHOBOS</button>
+          <button id="btn-open-rtx" type="button" class="secondary-cta" disabled>RTX CONTROLS</button>
+          <label class="secondary-cta file-cta" for="wad-file-input">LOAD CUSTOM .WAD</label>
+          <input id="wad-file-input" type="file" accept=".wad,.WAD" hidden>
+        </div>
+
+        <div class="controls-grid">
+          <div><kbd>W A S D</kbd> Move &amp; Strafe</div>
+          <div><kbd>MOUSE</kbd> Look (Pointer Lock)</div>
+          <div><kbd>CLICK</kbd> / <kbd>CTRL</kbd> Fire Weapon</div>
+          <div><kbd>E</kbd> / <kbd>SPACE</kbd> Open Doors &amp; Switches</div>
+          <div><kbd>1 – 5</kbd> Select Weapon</div>
+          <div><kbd>F</kbd> Volumetric Flashlight</div>
+          <div><kbd>C</kbd> RTX / Classic Split-Screen</div>
+          <div><kbd>V</kbd> Free-Fly / Noclip Inspect</div>
+          <div><kbd>G</kbd> RTX Lighting Panel</div>
+          <div><kbd>TAB</kbd> Tactical Automap</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Non-modal Left Side Drawer for Live RTX Lighting & Performance Controls (Modern Web Guidance Rule 2) -->
+    <dialog id="rtx-dialog" class="rtx-drawer" popover="manual" aria-labelledby="rtx-dialog-title">
+      <div class="dialog-header">
+        <div>
+          <div class="dialog-eyebrow">LIVE WEBGL2 RAYTRACING</div>
+          <h2 id="rtx-dialog-title">RTX SETTINGS</h2>
+        </div>
+        <button id="btn-close-rtx" type="button" class="icon-close" aria-label="Close RTX settings">&times;</button>
+      </div>
+
+      <div class="dialog-body">
+        <section class="panel-group">
+          <h3>Level &amp; Presets</h3>
+          <div class="control-row">
+            <label for="sel-map">Map</label>
+            <select id="sel-map"></select>
+          </div>
+          <div class="control-row">
+            <label for="sel-quality">Quality</label>
+            <select id="sel-quality">
+              <option value="performance">Performance (0.65x)</option>
+              <option value="high" selected>High RTX (0.80x)</option>
+              <option value="ultra">Ultra RTX (1.0x)</option>
+              <option value="extreme">Overdrive (2-Bounce)</option>
+            </select>
+          </div>
+          <div class="control-row">
+            <label for="sel-atmosphere">Mood</label>
+            <select id="sel-atmosphere">
+              <option value="phobos" selected>Phobos Sunset</option>
+              <option value="noon">Martian Noon</option>
+              <option value="hell">Blood Moon Hell</option>
+              <option value="midnight">Power Outage</option>
+            </select>
+          </div>
+          <div class="control-row">
+            <label for="sel-debug">View</label>
+            <select id="sel-debug">
+              <option value="0" selected>Final Raytraced RTX</option>
+              <option value="1">Split (Classic vs RTX)</option>
+              <option value="2">Diffuse GI Irradiance</option>
+              <option value="3">Specular Reflections</option>
+              <option value="4">Volumetric God Rays</option>
+              <option value="5">PBR Normals</option>
+              <option value="6">BVH Heatmap</option>
+            </select>
+          </div>
+        </section>
+
+        <section class="panel-group">
+          <h3>Raytraced Lighting</h3>
+          <div class="slider-row">
+            <div class="slider-head"><label for="rng-sun-az">Sun Azimuth</label><span id="val-sun-az">12°</span></div>
+            <input id="rng-sun-az" type="range" min="0" max="360" step="1" value="12">
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label for="rng-sun-el">Sun Elevation</label><span id="val-sun-el">18°</span></div>
+            <input id="rng-sun-el" type="range" min="8" max="85" step="1" value="18">
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label for="rng-sun-int">Sun Intensity</label><span id="val-sun-int">4.2</span></div>
+            <input id="rng-sun-int" type="range" min="0" max="8" step="0.1" value="4.2">
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label for="rng-gi">GI Bounce</label><span id="val-gi">1.55</span></div>
+            <input id="rng-gi" type="range" min="0" max="3.5" step="0.05" value="1.55">
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label for="rng-spec">Specular Reflections</label><span id="val-spec">1.25</span></div>
+            <input id="rng-spec" type="range" min="0" max="2.5" step="0.05" value="1.25">
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label for="rng-vol">Volumetric God Rays</label><span id="val-vol">0.85</span></div>
+            <input id="rng-vol" type="range" min="0" max="2.5" step="0.05" value="0.85">
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label for="rng-bloom">HDR Bloom</label><span id="val-bloom">0.55</span></div>
+            <input id="rng-bloom" type="range" min="0" max="1.5" step="0.05" value="0.55">
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><label for="rng-emissive">Emissive &amp; Nukage</label><span id="val-emissive">1.40</span></div>
+            <input id="rng-emissive" type="range" min="0.2" max="3.0" step="0.05" value="1.40">
+          </div>
+        </section>
+
+        <section class="panel-group">
+          <h3>Engine &amp; SVGF</h3>
+          <div class="slider-row">
+            <div class="slider-head"><label for="rng-scale">Render Scale</label><span id="val-scale">80%</span></div>
+            <input id="rng-scale" type="range" min="0.4" max="1.0" step="0.05" value="0.80">
+          </div>
+          <div class="toggle-grid">
+            <label class="toggle-chip"><input id="chk-svgf" type="checkbox" checked> SVGF Denoiser</label>
+            <label class="toggle-chip"><input id="chk-dynres" type="checkbox"> Auto 60 FPS</label>
+            <label class="toggle-chip"><input id="chk-flashlight" type="checkbox"> Flashlight [F]</label>
+            <label class="toggle-chip"><input id="chk-noclip" type="checkbox"> Free-Fly [V]</label>
+            <label class="toggle-chip"><input id="chk-audio" type="checkbox" checked> Spatial Audio</label>
+            <label class="toggle-chip"><input id="chk-godmode" type="checkbox"> God Mode</label>
+          </div>
+        </section>
+      </div>
+
+      <div class="dialog-footer">
+        <span id="bvh-stats" class="bvh-stats">BVH ready</span>
+        <div class="footer-btns">
+          <button id="btn-give-all" type="button" class="pill-btn">IDKFA</button>
+          <button id="btn-resume-dialog" type="button" class="pill-btn accent">LOCK &amp; PLAY</button>
+        </div>
+      </div>
+    </dialog>
+  </main>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
