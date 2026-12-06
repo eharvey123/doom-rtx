@@ -33,10 +33,14 @@ uniform float uTanHalfFov;
 uniform float uAspect;
 uniform int uFrameIdx;
 uniform int uQuality;
+uniform int uRayBounces;
 uniform float uGiIntensity;
 uniform float uSpecIntensity;
 uniform float uAmbientFloor;
 uniform int uFlashlightOn;
+uniform float uFlashlightPower;
+uniform float uFlashlightOuterCos;
+uniform float uFlashlightInnerCos;
 uniform int uDebugMode;
 
 ${BVH_COMMON_GLSL}
@@ -146,7 +150,7 @@ vec3 shadeSecondaryHit(vec3 hitPos, HitInfo hit, bool doSunShadow) {
   vec3 direct = vec3(0.0);
 
   float sunNdotL = max(dot(N, uSunDir), 0.0);
-  if (sunNdotL > 0.0 && uSunIntensity > 0.01) {
+  if (sunNdotL > 0.0 && uSunIntensity > 0.01 && uSunDir.y > 0.0) {
     bool occ = doSunShadow ? traceShadowRay(hitPos + N * 0.4, uSunDir, 4000.0) : false;
     if (!occ) {
       direct += uSunColor * (uSunIntensity * sunNdotL * INV_PI * (doSunShadow ? 1.0 : 0.45));
@@ -169,8 +173,27 @@ vec3 shadeSecondaryHit(vec3 hitPos, HitInfo hit, bool doSunShadow) {
     }
   }
 
-  vec3 skyAmb = (uSkyHorizon * 0.55 + uSkyZenith * 0.45) * uSkyIntensity;
-  vec3 indirectApprox = (skyAmb * 0.14 + vec3(0.048, 0.044, 0.042)) * (0.25 + secLight * 0.95);
+  // Flashlight bounce illumination on secondary hits!
+  if (uFlashlightOn != 0 && uFlashlightPower > 0.01) {
+    vec3 fPos = uCamPos + uCamRight * 7.0 - uCamUp * 6.0;
+    vec3 toF = fPos - hitPos;
+    float fd2 = dot(toF, toF);
+    if (fd2 < 850.0 * 850.0) {
+      float invFd = inversesqrt(fd2 + 1.0);
+      vec3 fL = toF * invFd;
+      float fCone = smoothstep(uFlashlightOuterCos, uFlashlightInnerCos, dot(-fL, uCamForward));
+      float fNdl = max(dot(N, fL), 0.0);
+      if (fCone > 0.001 && fNdl > 0.0) {
+        direct += vec3(1.0, 0.96, 0.88) * (46000.0 * uFlashlightPower * fCone * fNdl * INV_PI / (fd2 + 900.0));
+      }
+    }
+  }
+
+  // Strictly zero sky ambient when sun elevation <= 0!
+  vec3 skyAmb = (uSunDir.y > 0.0 && uSkyIntensity > 0.001)
+    ? (uSkyHorizon * 0.55 + uSkyZenith * 0.45) * uSkyIntensity
+    : vec3(0.0);
+  vec3 indirectApprox = (skyAmb * 0.14 + vec3(0.045, 0.042, 0.040) * uAmbientFloor) * (0.25 + secLight * 0.95);
 
   return emissive + alb * (direct + indirectApprox);
 }
@@ -213,9 +236,9 @@ void main() {
   int totalBvhSteps = 0;
 
   // -------------------------------------------------------------------------
-  // 1. RAYTRACED DIRECTIONAL PHOBOS SUN (controllable angular size / penumbra)
+  // 1. RAYTRACED DIRECTIONAL PHOBOS SUN (disabled cleanly below horizon!)
   // -------------------------------------------------------------------------
-  if (uSunIntensity > 0.01) {
+  if (uSunIntensity > 0.01 && uSunDir.y > 0.0) {
     float ndlRaw = dot(N, uSunDir);
     if (ndlRaw > -0.10) {
       vec3 jSun = sampleCone(uSunDir, uSunCosHalfAngle, rand01(seed), rand01(seed));
@@ -274,24 +297,24 @@ void main() {
   }
 
   // -------------------------------------------------------------------------
-  // 3. TACTICAL VOLUMETRIC SHOULDER FLASHLIGHT
+  // 3. TACTICAL VOLUMETRIC SHOULDER FLASHLIGHT (tunable brightness & cone!)
   // -------------------------------------------------------------------------
-  if (uFlashlightOn != 0) {
+  if (uFlashlightOn != 0 && uFlashlightPower > 0.01) {
     vec3 flashPos = uCamPos + uCamRight * 7.0 - uCamUp * 6.0;
     vec3 toF = flashPos - worldPos;
     float d2 = dot(toF, toF);
     float dist = sqrt(d2);
     vec3 L = toF / max(dist, 0.001);
     float spotCos = dot(-L, uCamForward);
-    float spotCone = smoothstep(0.84, 0.965, spotCos);
+    float spotCone = smoothstep(uFlashlightOuterCos, uFlashlightInnerCos, spotCos);
     float ndl = max(dot(N, L), 0.0);
-    if (spotCone > 0.001 && ndl > 0.0 && dist < 950.0) {
+    if (spotCone > 0.001 && ndl > 0.0 && dist < 1150.0) {
       bool occ = traceShadowRay(rayOrigin, L, max(0.5, dist - 8.0));
       if (!occ && !isSprite) {
         occ = traceEntityShadow(rayOrigin, L, max(0.5, dist - 8.0));
       }
       if (!occ) {
-        vec3 flashRad = vec3(1.0, 0.96, 0.88) * (46000.0 * spotCone / (d2 + 900.0));
+        vec3 flashRad = vec3(1.0, 0.96, 0.88) * (46000.0 * uFlashlightPower * spotCone / (d2 + 850.0));
         directDiff += flashRad * (ndl * INV_PI);
         directSpec += flashRad * evalGGXSpec(N, V, L, F0, roughness);
       }
@@ -299,39 +322,83 @@ void main() {
   }
 
   // -------------------------------------------------------------------------
-  // 4. RAYTRACED INFINITE-BOUNCE DIFFUSE GI + SHORT-RANGE CONTACT AO
+  // 4. MULTI-BOUNCE PATH-TRACED DIFFUSE GI (0..3 BOUNCES) + CONTACT AO
   // -------------------------------------------------------------------------
   vec3 giIrradiance = vec3(0.0);
   float contactAO = 1.0;
 
-  if (uGiIntensity > 0.01) {
-    vec3 bounceDir = sampleCosineHemisphere(N, rand01(seed), rand01(seed));
-    HitInfo giHit = traceClosestHit(rayOrigin, bounceDir, 1500.0);
-    totalBvhSteps += giHit.bvhSteps;
+  if (uGiIntensity > 0.01 && uRayBounces > 0) {
+    vec3 bOrigin = rayOrigin;
+    vec3 bNormal = N;
+    vec3 throughput = vec3(1.0);
+    int bounces = clamp(uRayBounces, 0, 3);
 
-    if (!giHit.hit) {
-      giIrradiance = evalSky(bounceDir) * 0.92;
-    } else {
-      vec3 hitPos = rayOrigin + bounceDir * giHit.t;
-      giIrradiance = shadeSecondaryHit(hitPos, giHit, uQuality >= 2);
+    for (int b = 0; b < 3; b++) {
+      if (b >= bounces) break;
+      vec3 bDir = sampleCosineHemisphere(bNormal, rand01(seed), rand01(seed));
+      float maxDist = (b == 0) ? 1500.0 : 950.0;
+      HitInfo hit = traceClosestHit(bOrigin, bDir, maxDist);
+      totalBvhSteps += hit.bvhSteps;
 
-      // Micro-contact occlusion right along wall/floor creases
-      if (giHit.t < 20.0) {
-        contactAO *= mix(0.42, 1.0, giHit.t / 20.0);
+      if (!hit.hit) {
+        giIrradiance += throughput * evalSky(bDir) * 0.92;
+        break;
       }
 
-      // Overdrive: explicit 2nd bounce when off-screen
-      if (uQuality >= 3) {
-        vec3 b2Dir = sampleCosineHemisphere(giHit.normal, rand01(seed), rand01(seed));
-        HitInfo b2Hit = traceClosestHit(hitPos + giHit.normal * 0.5, b2Dir, 900.0);
-        totalBvhSteps += b2Hit.bvhSteps;
-        vec3 b2Rad = b2Hit.hit ? shadeSecondaryHit(hitPos + b2Dir * b2Hit.t, b2Hit, false) : evalSky(b2Dir);
-        vec4 dummyM;
-        vec2 auv1 = mapAtlasUv(giHit.texId, giHit.uv, dummyM);
-        vec3 hitAlb = pow(textureLod(uAtlasAlbedo, auv1, 1.0).rgb, vec3(2.2));
-        giIrradiance += b2Rad * hitAlb * 0.50;
+      vec3 hitPos = bOrigin + bDir * hit.t;
+      if (b == 0 && hit.t < 20.0) {
+        contactAO *= mix(0.42, 1.0, hit.t / 20.0);
+      }
+
+      bool isLast = (b == bounces - 1);
+      if (isLast) {
+        giIrradiance += throughput * shadeSecondaryHit(hitPos, hit, uQuality >= 2 && b == 0);
+        break;
+      } else {
+        // Intermediate physical path-tracing bounce: accumulate direct+emissive here and bounce deeper!
+        vec4 meta1;
+        vec2 auv = mapAtlasUv(hit.texId, hit.uv, meta1);
+        vec3 hitAlb = pow(textureLod(uAtlasAlbedo, auv, 1.0).rgb, vec3(2.2));
+        vec3 hitEm = pow(textureLod(uAtlasEmissive, auv, 1.0).rgb, vec3(2.2)) * meta1.z * max(0.18, getSectorLight(hit.sectorId)) * uEmissiveMult;
+        // Direct lighting at intermediate hit (sun + top lights + flashlight)
+        vec3 midDirect = vec3(0.0);
+        float sNdl = max(dot(hit.normal, uSunDir), 0.0);
+        if (sNdl > 0.0 && uSunIntensity > 0.01 && uSunDir.y > 0.0) {
+          if (!traceShadowRay(hitPos + hit.normal * 0.4, uSunDir, 3500.0)) {
+            midDirect += uSunColor * (uSunIntensity * sNdl * INV_PI);
+          }
+        }
+        int lCnt = min(uLightCount, 16);
+        for (int li = 0; li < 16; li++) {
+          if (li >= lCnt) break;
+          vec4 l0 = fetchLight0(li);
+          vec4 l1 = fetchLight1(li);
+          vec3 toL = l0.xyz - hitPos;
+          float d2 = dot(toL, toL);
+          if (d2 > 500.0 * 500.0) continue;
+          float ndl = max(dot(hit.normal, toL * inversesqrt(d2 + 1.0)), 0.0);
+          if (ndl > 0.0) midDirect += l1.rgb * (ndl * INV_PI * 0.65 / (d2 + l0.w * l0.w + 160.0));
+        }
+        if (uFlashlightOn != 0 && uFlashlightPower > 0.01) {
+          vec3 fPos = uCamPos + uCamRight * 7.0 - uCamUp * 6.0;
+          vec3 toF = fPos - hitPos;
+          float fd2 = dot(toF, toF);
+          if (fd2 < 850.0 * 850.0) {
+            vec3 fL = toF * inversesqrt(fd2 + 1.0);
+            float fCone = smoothstep(uFlashlightOuterCos, uFlashlightInnerCos, dot(-fL, uCamForward));
+            float fNdl = max(dot(hit.normal, fL), 0.0);
+            if (fCone > 0.001 && fNdl > 0.0) {
+              midDirect += vec3(1.0, 0.96, 0.88) * (46000.0 * uFlashlightPower * fCone * fNdl * INV_PI / (fd2 + 900.0));
+            }
+          }
+        }
+        giIrradiance += throughput * (hitEm + hitAlb * midDirect);
+        throughput *= hitAlb * 0.88;
+        bOrigin = hitPos + hit.normal * 0.5;
+        bNormal = hit.normal;
       }
     }
+
     giIrradiance *= uGiIntensity;
   }
 

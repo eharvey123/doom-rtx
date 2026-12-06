@@ -19,6 +19,9 @@ uniform float uAspect;
 uniform int uFrameIdx;
 uniform int uQuality;
 uniform int uFlashlightOn;
+uniform float uFlashlightPower;
+uniform float uFlashlightOuterCos;
+uniform float uFlashlightInnerCos;
 
 uniform float uVolAnisotropy;
 uniform float uVolDensity;
@@ -83,7 +86,7 @@ void main() {
     float distFade = 1.0 - smoothstep(maxRange * 0.68, maxRange, t);
     float stepDensity = uVolDensity * heightFade * distFade;
 
-    if (uSunIntensity > 0.05 && stepDensity > 0.005) {
+    if (uSunIntensity > 0.05 && uSunDir.y > 0.0 && stepDensity > 0.005) {
       bool occ = traceShadowRay(p, uSunDir, 4500.0);
       if (!occ) {
         vec3 sunScatter = uSunColor * (uSunIntensity * sunPhase * stepDensity * 0.00072 * dt);
@@ -125,14 +128,14 @@ void main() {
       }
     }
 
-    if (uFlashlightOn != 0 && t < 480.0) {
+    if (uFlashlightOn != 0 && uFlashlightPower > 0.01 && t < 560.0) {
       vec3 fPos = uCamPos + uCamRight * 7.0 - uCamUp * 6.0;
       vec3 toP = p - fPos;
       float fd = length(toP);
       float c = dot(toP / max(fd, 0.001), uCamForward);
-      float cone = smoothstep(0.90, 0.985, c);
+      float cone = smoothstep(uFlashlightOuterCos, uFlashlightInnerCos, c);
       if (cone > 0.01) {
-        accum += vec3(1.0, 0.96, 0.88) * (cone * uVolDensity * 0.0014 * dt / (1.0 + fd * 0.009));
+        accum += vec3(1.0, 0.96, 0.88) * (cone * uFlashlightPower * uVolDensity * 0.0014 * dt / (1.0 + fd * 0.009));
       }
     }
   }

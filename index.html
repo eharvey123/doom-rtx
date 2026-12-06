@@ -112,128 +112,190 @@
       </div>
 
       <div class="dialog-body">
-        <section class="panel-group">
-          <h3>Level &amp; Presets</h3>
-          <div class="control-row">
-            <label for="sel-map">Map</label>
-            <select id="sel-map"></select>
+        <details class="panel-group" open>
+          <summary>Level &amp; Presets</summary>
+          <div class="group-content">
+            <div class="control-row">
+              <label for="sel-map">Map</label>
+              <select id="sel-map"></select>
+            </div>
+            <div class="control-row">
+              <label for="sel-quality">Quality</label>
+              <select id="sel-quality">
+                <option value="performance">Performance (0.65x)</option>
+                <option value="high" selected>High RTX (0.80x)</option>
+                <option value="ultra">Ultra RTX (1.0x · 2 Bounces)</option>
+                <option value="extreme">Overdrive (1.0x · 3 Bounces)</option>
+              </select>
+            </div>
+            <div class="control-row">
+              <label for="sel-atmosphere">Mood</label>
+              <select id="sel-atmosphere">
+                <option value="phobos" selected>Phobos Sunset</option>
+                <option value="noon">Martian Noon</option>
+                <option value="hell">Blood Moon Hell</option>
+                <option value="midnight">Pitch-Black Night (Sun -15°)</option>
+              </select>
+            </div>
+            <div class="control-row">
+              <label for="sel-debug">View</label>
+              <select id="sel-debug">
+                <option value="0" selected>Final Raytraced RTX</option>
+                <option value="1">Split (Classic vs RTX)</option>
+                <option value="7">Direct Shadows Only</option>
+                <option value="2">Indirect GI + Contact AO</option>
+                <option value="3">Specular Reflections</option>
+                <option value="4">Volumetric God Rays</option>
+                <option value="5">PBR Normals &amp; POM</option>
+                <option value="6">BVH Heatmap</option>
+              </select>
+            </div>
+            <div class="control-row">
+              <label for="sel-tonemap">Tone</label>
+              <select id="sel-tonemap">
+                <option value="0" selected>AgX Cinematic (Vivid HDR)</option>
+                <option value="1">ACES Filmic</option>
+              </select>
+            </div>
           </div>
-          <div class="control-row">
-            <label for="sel-quality">Quality</label>
-            <select id="sel-quality">
-              <option value="performance">Performance (0.65x)</option>
-              <option value="high" selected>High RTX (0.80x)</option>
-              <option value="ultra">Ultra RTX (1.0x)</option>
-              <option value="extreme">Overdrive (2-Bounce)</option>
-            </select>
-          </div>
-          <div class="control-row">
-            <label for="sel-atmosphere">Mood</label>
-            <select id="sel-atmosphere">
-              <option value="phobos" selected>Phobos Sunset</option>
-              <option value="noon">Martian Noon</option>
-              <option value="hell">Blood Moon Hell</option>
-              <option value="midnight">Power Outage</option>
-            </select>
-          </div>
-          <div class="control-row">
-            <label for="sel-debug">View</label>
-            <select id="sel-debug">
-              <option value="0" selected>Final Raytraced RTX</option>
-              <option value="1">Split (Classic vs RTX)</option>
-              <option value="7">Direct Shadows Only</option>
-              <option value="2">Indirect GI + Contact AO</option>
-              <option value="3">Specular Reflections</option>
-              <option value="4">Volumetric God Rays</option>
-              <option value="5">PBR Normals &amp; POM</option>
-              <option value="6">BVH Heatmap</option>
-            </select>
-          </div>
-          <div class="control-row">
-            <label for="sel-tonemap">Tone</label>
-            <select id="sel-tonemap">
-              <option value="0" selected>AgX Cinematic (Vivid HDR)</option>
-              <option value="1">ACES Filmic</option>
-            </select>
-          </div>
-        </section>
+        </details>
 
-        <section class="panel-group">
-          <h3>Raytraced Lighting</h3>
-          <div class="slider-row">
-            <div class="slider-head"><label for="rng-sun-az">Sun Azimuth</label><span id="val-sun-az">12°</span></div>
-            <input id="rng-sun-az" type="range" min="0" max="360" step="1" value="12">
+        <details class="panel-group" open>
+          <summary>Sun &amp; Sky</summary>
+          <div class="group-content">
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-sun-az">Sun Azimuth</label><span id="val-sun-az">12°</span></div>
+              <input id="rng-sun-az" type="range" min="0" max="360" step="1" value="12">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-sun-el">Sun Elevation (&le;0° = Night)</label><span id="val-sun-el">18°</span></div>
+              <input id="rng-sun-el" type="range" min="-30" max="85" step="1" value="18">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-sun-int">Sun Intensity</label><span id="val-sun-int">4.2</span></div>
+              <input id="rng-sun-int" type="range" min="0" max="8" step="0.1" value="4.2">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-sun-size">Sun Size (Shadow Softness)</label><span id="val-sun-size">0.55°</span></div>
+              <input id="rng-sun-size" type="range" min="0.10" max="3.50" step="0.05" value="0.55">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-sky-int">Sky Light Intensity</label><span id="val-sky-int">1.10</span></div>
+              <input id="rng-sky-int" type="range" min="0" max="2.50" step="0.05" value="1.10">
+            </div>
           </div>
-          <div class="slider-row">
-            <div class="slider-head"><label for="rng-sun-el">Sun Elevation</label><span id="val-sun-el">18°</span></div>
-            <input id="rng-sun-el" type="range" min="8" max="85" step="1" value="18">
-          </div>
-          <div class="slider-row">
-            <div class="slider-head"><label for="rng-sun-int">Sun Intensity</label><span id="val-sun-int">4.2</span></div>
-            <input id="rng-sun-int" type="range" min="0" max="8" step="0.1" value="4.2">
-          </div>
-          <div class="slider-row">
-            <div class="slider-head"><label for="rng-sun-size">Sun Size (Shadow Softness)</label><span id="val-sun-size">0.55°</span></div>
-            <input id="rng-sun-size" type="range" min="0.10" max="3.50" step="0.05" value="0.55">
-          </div>
-          <div class="slider-row">
-            <div class="slider-head"><label for="rng-gi">GI Bounce</label><span id="val-gi">1.55</span></div>
-            <input id="rng-gi" type="range" min="0" max="3.5" step="0.05" value="1.55">
-          </div>
-          <div class="slider-row">
-            <div class="slider-head"><label for="rng-spec">Specular Reflections</label><span id="val-spec">1.25</span></div>
-            <input id="rng-spec" type="range" min="0" max="2.5" step="0.05" value="1.25">
-          </div>
-          <div class="slider-row">
-            <div class="slider-head"><label for="rng-bloom">HDR Bloom</label><span id="val-bloom">0.55</span></div>
-            <input id="rng-bloom" type="range" min="0" max="1.5" step="0.05" value="0.55">
-          </div>
-          <div class="slider-row">
-            <div class="slider-head"><label for="rng-emissive">Emissive &amp; Nukage</label><span id="val-emissive">1.40</span></div>
-            <input id="rng-emissive" type="range" min="0.2" max="3.0" step="0.05" value="1.40">
-          </div>
-        </section>
+        </details>
 
-        <section class="panel-group">
-          <h3>Volumetric God Rays</h3>
-          <div class="slider-row">
-            <div class="slider-head"><label for="rng-vol">Shaft Strength</label><span id="val-vol">0.85</span></div>
-            <input id="rng-vol" type="range" min="0" max="2.5" step="0.05" value="0.85">
+        <details class="panel-group" open>
+          <summary>Path Tracing &amp; Materials</summary>
+          <div class="group-content">
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-bounces">Ray Bounces</label><span id="val-bounces">1</span></div>
+              <input id="rng-bounces" type="range" min="0" max="3" step="1" value="1">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-gi">GI Bounce Strength</label><span id="val-gi">1.55</span></div>
+              <input id="rng-gi" type="range" min="0" max="3.5" step="0.05" value="1.55">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-ambient">Ambient Floor (0 = Pitch Dark)</label><span id="val-ambient">0.65</span></div>
+              <input id="rng-ambient" type="range" min="0" max="2.0" step="0.05" value="0.65">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-spec">Specular Reflections</label><span id="val-spec">1.25</span></div>
+              <input id="rng-spec" type="range" min="0" max="2.5" step="0.05" value="1.25">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-rough">Surface Roughness Scale</label><span id="val-rough">1.00</span></div>
+              <input id="rng-rough" type="range" min="0.25" max="1.75" step="0.05" value="1.00">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-norm">Normal Bump Strength</label><span id="val-norm">0.62</span></div>
+              <input id="rng-norm" type="range" min="0" max="1.50" step="0.05" value="0.62">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-pom">Parallax Depth (POM)</label><span id="val-pom">0.042</span></div>
+              <input id="rng-pom" type="range" min="0" max="0.10" step="0.002" value="0.042">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-emissive">Emissive &amp; Nukage</label><span id="val-emissive">1.40</span></div>
+              <input id="rng-emissive" type="range" min="0.2" max="3.0" step="0.05" value="1.40">
+            </div>
           </div>
-          <div class="slider-row">
-            <div class="slider-head"><label for="rng-vol-aniso">Beam Focus (Anisotropy)</label><span id="val-vol-aniso">0.82</span></div>
-            <input id="rng-vol-aniso" type="range" min="0.20" max="0.94" step="0.02" value="0.82">
-          </div>
-          <div class="slider-row">
-            <div class="slider-head"><label for="rng-vol-dens">Air Dust Density</label><span id="val-vol-dens">0.75</span></div>
-            <input id="rng-vol-dens" type="range" min="0.10" max="2.00" step="0.05" value="0.75">
-          </div>
-          <div class="slider-row">
-            <div class="slider-head"><label for="rng-vol-haze">Local Lamp / Nukage Haze</label><span id="val-vol-haze">0.10</span></div>
-            <input id="rng-vol-haze" type="range" min="0" max="1.50" step="0.05" value="0.10">
-          </div>
-        </section>
+        </details>
 
-        <section class="panel-group">
-          <h3>Engine &amp; SVGF</h3>
-          <div class="slider-row">
-            <div class="slider-head"><label for="rng-scale">Render Scale</label><span id="val-scale">80%</span></div>
-            <input id="rng-scale" type="range" min="0.4" max="1.0" step="0.05" value="0.80">
+        <details class="panel-group" open>
+          <summary>Flashlight &amp; Volumetrics</summary>
+          <div class="group-content">
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-flash-pwr">Flashlight Brightness</label><span id="val-flash-pwr">1.00x</span></div>
+              <input id="rng-flash-pwr" type="range" min="0.2" max="4.0" step="0.1" value="1.0">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-flash-ang">Flashlight Cone Width</label><span id="val-flash-ang">20°</span></div>
+              <input id="rng-flash-ang" type="range" min="8" max="40" step="1" value="20">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-vol">Volumetric Shaft Strength</label><span id="val-vol">0.85</span></div>
+              <input id="rng-vol" type="range" min="0" max="2.5" step="0.05" value="0.85">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-vol-aniso">Beam Focus (Anisotropy)</label><span id="val-vol-aniso">0.82</span></div>
+              <input id="rng-vol-aniso" type="range" min="0.20" max="0.94" step="0.02" value="0.82">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-vol-dens">Air Dust Density</label><span id="val-vol-dens">0.75</span></div>
+              <input id="rng-vol-dens" type="range" min="0.10" max="2.00" step="0.05" value="0.75">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-vol-haze">Local Lamp / Nukage Haze</label><span id="val-vol-haze">0.10</span></div>
+              <input id="rng-vol-haze" type="range" min="0" max="1.50" step="0.05" value="0.10">
+            </div>
           </div>
-          <div class="toggle-grid">
-            <label class="toggle-chip"><input id="chk-svgf" type="checkbox" checked> Split SVGF</label>
-            <label class="toggle-chip"><input id="chk-restir" type="checkbox" checked> ReSTIR DI</label>
-            <label class="toggle-chip"><input id="chk-ssgi" type="checkbox" checked> Infinite SSGI</label>
-            <label class="toggle-chip"><input id="chk-pom" type="checkbox" checked> Parallax (POM)</label>
-            <label class="toggle-chip"><input id="chk-taa" type="checkbox" checked> Halton TAA</label>
-            <label class="toggle-chip"><input id="chk-autoexp" type="checkbox" checked> Auto Exposure</label>
-            <label class="toggle-chip"><input id="chk-dynres" type="checkbox"> Auto 60 FPS</label>
-            <label class="toggle-chip"><input id="chk-flashlight" type="checkbox"> Flashlight [F]</label>
-            <label class="toggle-chip"><input id="chk-noclip" type="checkbox"> Free-Fly [V]</label>
-            <label class="toggle-chip"><input id="chk-audio" type="checkbox" checked> Spatial Audio</label>
-            <label class="toggle-chip"><input id="chk-godmode" type="checkbox"> God Mode</label>
+        </details>
+
+        <details class="panel-group" open>
+          <summary>Camera, Post &amp; Denoiser</summary>
+          <div class="group-content">
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-fov">Field of View (FOV)</label><span id="val-fov">74°</span></div>
+              <input id="rng-fov" type="range" min="58" max="110" step="1" value="74">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-exp">Exposure</label><span id="val-exp">1.05</span></div>
+              <input id="rng-exp" type="range" min="0.35" max="2.50" step="0.05" value="1.05">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-bloom">HDR Bloom</label><span id="val-bloom">0.55</span></div>
+              <input id="rng-bloom" type="range" min="0" max="1.5" step="0.05" value="0.55">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-sharp">CAS Sharpening</label><span id="val-sharp">0.36</span></div>
+              <input id="rng-sharp" type="range" min="0" max="1.0" step="0.02" value="0.36">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-atrous">Denoiser Passes (À-Trous)</label><span id="val-atrous">3</span></div>
+              <input id="rng-atrous" type="range" min="0" max="3" step="1" value="3">
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><label for="rng-scale">Render Scale</label><span id="val-scale">80%</span></div>
+              <input id="rng-scale" type="range" min="0.4" max="1.0" step="0.05" value="0.80">
+            </div>
+            <div class="toggle-grid">
+              <label class="toggle-chip"><input id="chk-svgf" type="checkbox" checked> Split SVGF</label>
+              <label class="toggle-chip"><input id="chk-restir" type="checkbox" checked> ReSTIR DI</label>
+              <label class="toggle-chip"><input id="chk-ssgi" type="checkbox" checked> Infinite SSGI</label>
+              <label class="toggle-chip"><input id="chk-pom" type="checkbox" checked> Parallax (POM)</label>
+              <label class="toggle-chip"><input id="chk-taa" type="checkbox" checked> Halton TAA</label>
+              <label class="toggle-chip"><input id="chk-autoexp" type="checkbox" checked> Auto Exposure</label>
+              <label class="toggle-chip"><input id="chk-dynres" type="checkbox"> Auto 60 FPS</label>
+              <label class="toggle-chip"><input id="chk-flashlight" type="checkbox"> Flashlight [F]</label>
+              <label class="toggle-chip"><input id="chk-noclip" type="checkbox"> Free-Fly [V]</label>
+              <label class="toggle-chip"><input id="chk-audio" type="checkbox" checked> Spatial Audio</label>
+              <label class="toggle-chip"><input id="chk-godmode" type="checkbox"> God Mode</label>
+            </div>
           </div>
-        </section>
+        </details>
       </div>
 
       <div class="dialog-footer">

@@ -420,20 +420,53 @@ function bindSlider(id, valId, fmt, onChange) {
 }
 
 const sSunAz = bindSlider('rng-sun-az', 'val-sun-az', (v) => `${v.toFixed(0)}°`, (v) => { renderer.settings.sunAzimuth = v; });
-const sSunEl = bindSlider('rng-sun-el', 'val-sun-el', (v) => `${v.toFixed(0)}°`, (v) => { renderer.settings.sunElevation = v; });
+const sSunEl = bindSlider('rng-sun-el', 'val-sun-el', (v) => `${v.toFixed(0)}°`, (v) => {
+  renderer.settings.sunElevation = v;
+  if (v <= 0) renderer.resetAccum = true;
+});
 const sSunInt = bindSlider('rng-sun-int', 'val-sun-int', (v) => v.toFixed(1), (v) => { renderer.settings.sunIntensity = v; });
 bindSlider('rng-sun-size', 'val-sun-size', (v) => `${v.toFixed(2)}°`, (v) => {
   renderer.settings.sunRadiusDeg = v;
   renderer.resetAccum = true;
 });
+const sSkyInt = bindSlider('rng-sky-int', 'val-sky-int', (v) => v.toFixed(2), (v) => { renderer.settings.skyIntensity = v; });
+const sBounces = bindSlider('rng-bounces', 'val-bounces', (v) => `${Math.round(v)}`, (v) => {
+  renderer.settings.rayBounces = Math.round(v);
+  renderer.resetAccum = true;
+});
 bindSlider('rng-gi', 'val-gi', (v) => v.toFixed(2), (v) => { renderer.settings.giIntensity = v; });
+const sAmbient = bindSlider('rng-ambient', 'val-ambient', (v) => v.toFixed(2), (v) => { renderer.settings.ambientFloor = v; });
 bindSlider('rng-spec', 'val-spec', (v) => v.toFixed(2), (v) => { renderer.settings.specIntensity = v; });
+bindSlider('rng-rough', 'val-rough', (v) => v.toFixed(2), (v) => { renderer.settings.roughnessScale = v; });
+bindSlider('rng-norm', 'val-norm', (v) => v.toFixed(2), (v) => { renderer.settings.normalStrength = v; });
+bindSlider('rng-pom', 'val-pom', (v) => v.toFixed(3), (v) => { renderer.settings.pomDepth = v; });
+bindSlider('rng-emissive', 'val-emissive', (v) => v.toFixed(2), (v) => { renderer.settings.emissiveMult = v; });
+bindSlider('rng-flash-pwr', 'val-flash-pwr', (v) => `${v.toFixed(2)}x`, (v) => {
+  renderer.settings.flashlightPower = v;
+  if (!renderer.settings.flashlightOn) {
+    renderer.settings.flashlightOn = true;
+    updateTopBarButtons();
+  }
+});
+bindSlider('rng-flash-ang', 'val-flash-ang', (v) => `${v.toFixed(0)}°`, (v) => {
+  renderer.settings.flashlightAngle = v;
+  if (!renderer.settings.flashlightOn) {
+    renderer.settings.flashlightOn = true;
+    updateTopBarButtons();
+  }
+});
 bindSlider('rng-vol', 'val-vol', (v) => v.toFixed(2), (v) => { renderer.settings.volIntensity = v; });
 bindSlider('rng-vol-aniso', 'val-vol-aniso', (v) => v.toFixed(2), (v) => { renderer.settings.volAnisotropy = v; });
 bindSlider('rng-vol-dens', 'val-vol-dens', (v) => v.toFixed(2), (v) => { renderer.settings.volDensity = v; });
 bindSlider('rng-vol-haze', 'val-vol-haze', (v) => v.toFixed(2), (v) => { renderer.settings.volLocalHaze = v; });
+bindSlider('rng-fov', 'val-fov', (v) => `${v.toFixed(0)}°`, (v) => {
+  renderer.settings.fovDeg = v;
+  renderer.resetAccum = true;
+});
+const sExp = bindSlider('rng-exp', 'val-exp', (v) => v.toFixed(2), (v) => { renderer.settings.exposure = v; });
 bindSlider('rng-bloom', 'val-bloom', (v) => v.toFixed(2), (v) => { renderer.settings.bloomIntensity = v; });
-bindSlider('rng-emissive', 'val-emissive', (v) => v.toFixed(2), (v) => { renderer.settings.emissiveMult = v; });
+bindSlider('rng-sharp', 'val-sharp', (v) => v.toFixed(2), (v) => { renderer.settings.sharpness = v; });
+const sAtrous = bindSlider('rng-atrous', 'val-atrous', (v) => `${Math.round(v)}`, (v) => { renderer.settings.atrousPasses = Math.round(v); });
 const sScale = bindSlider('rng-scale', 'val-scale', (v) => `${Math.round(v * 100)}%`, (v) => {
   renderer.settings.renderScale = v;
   renderer.resize(window.innerWidth, window.innerHeight);
@@ -446,7 +479,10 @@ selQuality.addEventListener('change', () => {
   if (!q) return;
   renderer.settings.quality = q.quality;
   renderer.settings.atrousPasses = q.atrousPasses;
+  renderer.settings.rayBounces = q.rayBounces;
   renderer.settings.renderScale = q.renderScale;
+  sAtrous.set(q.atrousPasses);
+  sBounces.set(q.rayBounces);
   sScale.set(q.renderScale);
   renderer.resize(window.innerWidth, window.innerHeight);
   renderer.resetAccum = true;
@@ -469,6 +505,9 @@ selAtmosphere.addEventListener('change', () => {
   sSunAz.set(a.sunAzimuth);
   sSunEl.set(a.sunElevation);
   sSunInt.set(a.sunIntensity);
+  sSkyInt.set(a.skyIntensity);
+  sAmbient.set(a.ambientFloor);
+  sExp.set(a.exposure);
   if (selAtmosphere.value === 'midnight') {
     renderer.settings.flashlightOn = true;
     updateTopBarButtons();
@@ -586,7 +625,7 @@ function tick(now) {
   }
   renderer.updateSectorLights(currentMap.sectors);
 
-  const cam = game.getCamera();
+  const cam = game.getCamera(renderer.settings.fovDeg);
   if (!isPlaying) {
     // Gentle atmospheric look sway framing E1M1's iconic sunlit courtyard windows & blue carpet hall
     const sway = Math.sin(game.time * 0.35) * 0.30;

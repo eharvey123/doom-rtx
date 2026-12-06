@@ -89,7 +89,11 @@ vec4 fetchLight1(int idx) {
 }
 
 // Physical Mars / Phobos Sky Dome blended with WAD SKY1 mountain panorama
+// Strictly pitch-black (zero diffuse sky light) whenever sun elevation <= 0!
 vec3 evalSky(vec3 dir) {
+  if (uSunDir.y <= 0.0 || uSkyIntensity <= 0.0001) {
+    return vec3(0.0);
+  }
   vec3 d = normalize(dir);
   float elev = clamp(d.y, -0.25, 1.0);
   float hFactor = pow(1.0 - max(elev, 0.0), 2.6);

@@ -65,6 +65,9 @@ uniform vec3 uSunDir;
 uniform float uTime;
 uniform int uAnimFrame;
 uniform int uEnablePom;
+uniform float uPomDepth;
+uniform float uNormalStrength;
+uniform float uRoughnessScale;
 uniform ivec3 uNukageIds;
 uniform ivec3 uSladripIds;
 
@@ -126,11 +129,10 @@ void main() {
   float pomCavity = 1.0;
 
   // Parallax Occlusion Mapping (6 layers + linear interpolation) using zero-VRAM heightfield in uAtlasEmissive.a!
-  if (uEnablePom != 0 && (vFlags & 2) == 0 && (texFlags & 32) != 0 && linDepth < 480.0) {
+  if (uEnablePom != 0 && uPomDepth > 0.001 && (vFlags & 2) == 0 && (texFlags & 32) != 0 && linDepth < 480.0) {
     float ndotv = max(dot(N, V), 0.24);
     float distFade = 1.0 - smoothstep(260.0, 480.0, linDepth);
-    // Scale POM depth proportionally to texel aspect so walls/floors stay balanced
-    float pomHeight = 0.042 * distFade;
+    float pomHeight = uPomDepth * distFade;
     vec2 viewTS = vec2(dot(V, T), dot(V, B)) / ndotv;
     vec2 maxDelta = viewTS * pomHeight;
 
@@ -175,13 +177,13 @@ void main() {
   vec4 emSample = texture(uAtlasEmissive, atlasUv);
 
   vec3 albedoLin = pow(albSample.rgb, vec3(2.2)) * pomCavity;
-  float roughness = pbrSample.b;
+  float roughness = clamp(pbrSample.b * uRoughnessScale, 0.04, 0.98);
   float metallic = pbrSample.a;
 
   // Perturb surface normal with Sobel PBR normal map
   vec2 tNormXY = pbrSample.rg * 2.0 - 1.0;
   float nz = sqrt(max(0.01, 1.0 - dot(tNormXY, tNormXY)));
-  vec3 shadingN = normalize(T * tNormXY.x * 0.62 + B * tNormXY.y * 0.62 + N * nz);
+  vec3 shadingN = normalize(T * tNormXY.x * uNormalStrength + B * tNormXY.y * uNormalStrength + N * nz);
 
   // Animated liquid ripple normals on NUKAGE pools!
   if ((texFlags & 2) != 0) {
@@ -190,7 +192,7 @@ void main() {
     float rx = cos(wx + uTime * 2.4) * 0.085 + cos(wx * 1.9 - wz * 1.3 + uTime * 3.6) * 0.055;
     float rz = sin(wz * 1.15 - uTime * 2.1) * 0.085 + sin(wx * 1.4 + wz * 2.1 - uTime * 3.1) * 0.055;
     shadingN = normalize(vec3(rx, 1.0, rz));
-    roughness = 0.065;
+    roughness = clamp(0.065 * uRoughnessScale, 0.04, 0.35);
   }
 
   float secLight = texelFetch(uSceneDataTex, ivec2(vSectorId & 511, 0), 0).r;

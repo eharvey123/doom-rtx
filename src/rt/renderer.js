@@ -59,22 +59,22 @@ export const ATMOSPHERE_PRESETS = {
   },
   midnight: {
     sunAzimuth: 12,
-    sunElevation: 24,
-    sunIntensity: 0.25,
+    sunElevation: -15,
+    sunIntensity: 0.0,
     sunColor: [0.35, 0.50, 0.85],
-    skyZenith: [0.015, 0.022, 0.048],
-    skyHorizon: [0.045, 0.06, 0.10],
-    skyIntensity: 0.35,
-    ambientFloor: 0.18,
+    skyZenith: [0.0, 0.0, 0.0],
+    skyHorizon: [0.0, 0.0, 0.0],
+    skyIntensity: 0.0,
+    ambientFloor: 0.0,
     exposure: 1.30,
   },
 };
 
 export const QUALITY_PRESETS = {
-  performance: { quality: 0, renderScale: 0.65, atrousPasses: 2 },
-  high: { quality: 1, renderScale: 0.80, atrousPasses: 3 },
-  ultra: { quality: 2, renderScale: 1.00, atrousPasses: 3 },
-  extreme: { quality: 3, renderScale: 1.00, atrousPasses: 3 },
+  performance: { quality: 0, renderScale: 0.65, atrousPasses: 2, rayBounces: 1 },
+  high: { quality: 1, renderScale: 0.80, atrousPasses: 3, rayBounces: 1 },
+  ultra: { quality: 2, renderScale: 1.00, atrousPasses: 3, rayBounces: 2 },
+  extreme: { quality: 3, renderScale: 1.00, atrousPasses: 3, rayBounces: 3 },
 };
 
 function halton(index, base) {
@@ -220,7 +220,9 @@ export class DoomRaytraceRenderer {
     this.settings = {
       quality: 1,
       atrousPasses: 3,
+      rayBounces: 1,
       renderScale: 0.80,
+      fovDeg: 74,
       sunAzimuth: 12,
       sunElevation: 18,
       sunIntensity: 4.2,
@@ -229,9 +231,12 @@ export class DoomRaytraceRenderer {
       skyZenith: [0.14, 0.20, 0.36],
       skyHorizon: [0.80, 0.36, 0.17],
       skyIntensity: 1.10,
-      ambientFloor: 1.0,
+      ambientFloor: 0.65,
       giIntensity: 1.55,
       specIntensity: 1.25,
+      roughnessScale: 1.0,
+      normalStrength: 0.62,
+      pomDepth: 0.042,
       volIntensity: 0.85,
       volAnisotropy: 0.82,
       volDensity: 0.75,
@@ -239,6 +244,7 @@ export class DoomRaytraceRenderer {
       bloomIntensity: 0.55,
       emissiveMult: 1.40,
       exposure: 1.05,
+      sharpness: 0.36,
       toneMapper: 0,      // 0 = AgX Cinematic, 1 = ACES Filmic
       autoExposure: true,
       enableSvgf: true,
@@ -247,6 +253,8 @@ export class DoomRaytraceRenderer {
       enablePom: true,
       enableTaa: true,
       flashlightOn: false,
+      flashlightPower: 1.0,
+      flashlightAngle: 20,
       debugMode: 0,
       splitPos: 0.5,
       dynamicRes: false,
@@ -713,6 +721,12 @@ export class DoomRaytraceRenderer {
     const animFrame = Math.floor(timeSec * 3.5) % 3;
     const sunDir = this._getSunDir();
     const sunCosHalf = Math.cos((Math.max(0.05, S.sunRadiusDeg) * Math.PI) / 180);
+    // Strictly 0 sun & sky light whenever sun elevation <= 0°; smooth realistic twilight across 0°..8°
+    const horizonFade = S.sunElevation <= 0 ? 0.0 : Math.min(1.0, S.sunElevation / 8.0);
+    const effSunIntensity = S.sunIntensity * horizonFade;
+    const effSkyIntensity = S.sunElevation <= 0 ? 0.0 : S.skyIntensity * Math.pow(horizonFade, 0.7);
+    const flashOuterCos = Math.cos((Math.max(6, S.flashlightAngle) * Math.PI) / 180);
+    const flashInnerCos = Math.cos((Math.max(3, S.flashlightAngle * 0.52) * Math.PI) / 180);
     this._flushSceneData();
 
     // =========================================================================
@@ -744,6 +758,9 @@ export class DoomRaytraceRenderer {
       gl.uniform1f(u.uTime, timeSec);
       gl.uniform1i(u.uAnimFrame, animFrame);
       gl.uniform1i(u.uEnablePom, S.enablePom ? 1 : 0);
+      gl.uniform1f(u.uPomDepth, S.pomDepth);
+      gl.uniform1f(u.uNormalStrength, S.normalStrength);
+      gl.uniform1f(u.uRoughnessScale, S.roughnessScale);
       gl.uniform3iv(u.uNukageIds, this.animGroups.nukage);
       gl.uniform3iv(u.uSladripIds, this.animGroups.sladrip);
 
@@ -868,6 +885,7 @@ export class DoomRaytraceRenderer {
       gl.uniform1f(u.uAspect, aspect);
       gl.uniform1i(u.uFrameIdx, this.frameIdx);
       gl.uniform1i(u.uQuality, S.quality);
+      gl.uniform1i(u.uRayBounces, S.rayBounces);
       gl.uniform1i(u.uLightCount, this.lightCount);
       gl.uniform1i(u.uEntityCount, this.entityCount);
       gl.uniform1i(u.uAnimFrame, animFrame);
@@ -879,14 +897,17 @@ export class DoomRaytraceRenderer {
       gl.uniform3fv(u.uSunColor, S.sunColor);
       gl.uniform3fv(u.uSkyZenith, S.skyZenith);
       gl.uniform3fv(u.uSkyHorizon, S.skyHorizon);
-      gl.uniform1f(u.uSunIntensity, S.sunIntensity);
+      gl.uniform1f(u.uSunIntensity, effSunIntensity);
       gl.uniform1f(u.uSunCosHalfAngle, sunCosHalf);
-      gl.uniform1f(u.uSkyIntensity, S.skyIntensity);
+      gl.uniform1f(u.uSkyIntensity, effSkyIntensity);
       gl.uniform1f(u.uEmissiveMult, S.emissiveMult);
       gl.uniform1f(u.uGiIntensity, S.giIntensity);
       gl.uniform1f(u.uSpecIntensity, S.specIntensity);
       gl.uniform1f(u.uAmbientFloor, S.ambientFloor);
       gl.uniform1i(u.uFlashlightOn, S.flashlightOn ? 1 : 0);
+      gl.uniform1f(u.uFlashlightPower, S.flashlightPower);
+      gl.uniform1f(u.uFlashlightOuterCos, flashOuterCos);
+      gl.uniform1f(u.uFlashlightInnerCos, flashInnerCos);
       gl.uniform1i(u.uDebugMode, S.debugMode);
 
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -923,11 +944,14 @@ export class DoomRaytraceRenderer {
       gl.uniform1f(u.uTime, timeSec);
       gl.uniform3fv(u.uSunDir, sunDir);
       gl.uniform3fv(u.uSunColor, S.sunColor);
-      gl.uniform1f(u.uSunIntensity, S.sunIntensity);
+      gl.uniform1f(u.uSunIntensity, effSunIntensity);
       gl.uniform1f(u.uVolAnisotropy, S.volAnisotropy);
       gl.uniform1f(u.uVolDensity, S.volDensity);
       gl.uniform1f(u.uVolLocalHaze, S.volLocalHaze);
       gl.uniform1i(u.uFlashlightOn, S.flashlightOn ? 1 : 0);
+      gl.uniform1f(u.uFlashlightPower, S.flashlightPower);
+      gl.uniform1f(u.uFlashlightOuterCos, flashOuterCos);
+      gl.uniform1f(u.uFlashlightInnerCos, flashInnerCos);
 
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -1133,6 +1157,7 @@ export class DoomRaytraceRenderer {
       gl.uniform2f(u.uTexelSize, 1.0 / w, 1.0 / h);
       gl.uniform1f(u.uBloomIntensity, S.bloomIntensity);
       gl.uniform1f(u.uExposure, S.exposure);
+      gl.uniform1f(u.uSharpness, S.sharpness);
       gl.uniform1i(u.uAutoExposure, S.autoExposure ? 1 : 0);
       gl.uniform1i(u.uToneMapper, S.toneMapper);
       gl.uniform4fv(u.uScreenTint, screenTint);

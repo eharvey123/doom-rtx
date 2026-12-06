@@ -343,6 +343,7 @@ uniform sampler2D uExposureTex;
 uniform vec2 uTexelSize;
 uniform float uBloomIntensity;
 uniform float uExposure;
+uniform float uSharpness;
 uniform int uAutoExposure;
 uniform int uToneMapper; // 0 = AgX Cinematic, 1 = ACES Filmic
 uniform vec4 uScreenTint;
@@ -409,7 +410,7 @@ void main() {
 
   vec3 mn = min(c, min(min(n, s), min(e, w)));
   vec3 mx = max(c, max(max(n, s), max(e, w)));
-  float sharpAmt = (uDebugMode == 0 || uDebugMode == 1) ? 0.36 : 0.0;
+  float sharpAmt = (uDebugMode == 0 || uDebugMode == 1) ? uSharpness : 0.0;
   vec3 sharp = clamp(c + (c * 4.0 - n - s - e - w) * sharpAmt * 0.25, mn * 0.85, mx * 1.15);
 
   vec3 bloom = texture(uBloomTex, vUv).rgb;

@@ -227,7 +227,7 @@ export class DoomGame {
     this.onMessage('IDKFA — ALL WEAPONS, AMMO & KEYS GRANTED');
   }
 
-  getCamera() {
+  getCamera(fovDeg = 74) {
     const p = this.player;
     const cy = Math.cos(p.yaw), sy = Math.sin(p.yaw);
     const cp = Math.cos(p.pitch), sp = Math.sin(p.pitch);
@@ -245,7 +245,7 @@ export class DoomGame {
       forward,
       right,
       up,
-      fovDeg: 74,
+      fovDeg,
     };
   }
 

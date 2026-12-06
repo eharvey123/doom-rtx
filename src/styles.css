@@ -410,18 +410,43 @@
   background: rgba(255, 255, 255, 0.028);
   border: 1px solid var(--border-subtle);
   border-radius: 9px;
-  padding: 10px 11px;
-  display: grid;
-  gap: 8px;
+  padding: 8px 11px;
 }
 
-.panel-group h3 {
-  margin: 0 0 1px;
+.panel-group summary {
   font-family: var(--mono);
   font-size: 10px;
+  font-weight: 700;
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--amber-hot);
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  user-select: none;
+}
+
+.panel-group summary::-webkit-details-marker {
+  display: none;
+}
+
+.panel-group summary::after {
+  content: "+";
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.panel-group[open] summary::after {
+  content: "−";
+}
+
+.group-content {
+  display: grid;
+  gap: 8px;
+  margin-top: 9px;
 }
 
 .control-row {
